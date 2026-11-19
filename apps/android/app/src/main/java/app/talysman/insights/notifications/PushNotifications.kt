@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
 object PushNotifications {
     private const val PAIRING_CHANNEL = "key_pairings_v1"
     private const val TRIAL_CHANNEL = "trial_starts_v1"
+    private const val LIFETIME_CHANNEL = "lifetime_purchases_v1"
     private const val ERROR_CHANNEL = "app_errors_v1"
     private const val TRIAL_SOUND_RESOURCE = "conversion_unlocked"
 
@@ -100,6 +101,18 @@ object PushNotifications {
 
         manager.createNotificationChannel(
             NotificationChannel(
+                LIFETIME_CHANNEL,
+                "Lifetime purchases",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Celebrates a Talysman lifetime purchase"
+                setSound(soundUri, audioAttributes)
+                enableVibration(true)
+            },
+        )
+
+        manager.createNotificationChannel(
+            NotificationChannel(
                 ERROR_CHANNEL,
                 "App errors",
                 NotificationManager.IMPORTANCE_HIGH,
@@ -118,6 +131,7 @@ object PushNotifications {
         ) return
 
         val trial = data["type"] == "trial_started"
+        val lifetime = data["type"] == "lifetime_purchased"
         val isError = data["type"] == "app_error"
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -132,17 +146,24 @@ object PushNotifications {
         val channel = when {
             isError -> ERROR_CHANNEL
             trial -> TRIAL_CHANNEL
+            lifetime -> LIFETIME_CHANNEL
             else -> PAIRING_CHANNEL
         }
         val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(data["title"] ?: if (trial) "A new trial user! 🎉" else "USB key paired")
+            .setContentTitle(
+                data["title"] ?: when {
+                    trial -> "A new trial user! 🎉"
+                    lifetime -> "A lifetime purchase! 💰"
+                    else -> "USB key paired"
+                },
+            )
             .setContentText(data["body"] ?: data["channel"]?.let { "Channel: $it" } ?: "Talysman has a new event.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(data["body"]))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(
-                if (trial || isError) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
+                if (trial || lifetime || isError) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
             )
             .build()
 

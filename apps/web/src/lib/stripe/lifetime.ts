@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getStripe } from "@/lib/stripe/client";
 import { syncSubscription } from "@/lib/stripe/sync-subscription";
 import { config } from "@/lib/config";
+import { track } from "@/server/analytics/track";
 
 type VerifiedSession = {
   userId: string;
@@ -70,6 +71,16 @@ export async function fulfillLifetimeCheckoutSession(
     checkoutSessionId: session.id, paymentIntentId: verified.paymentIntentId,
   });
   if (!active) return false;
+
+  // Fulfillment runs from both Checkout return paths and both paid-session webhooks; keying on
+  // the session makes the first caller record (and push) it and the rest no-ops.
+  await track({
+    event: "lifetime_purchased",
+    source: "server",
+    userId: verified.userId,
+    props: { checkout_session_id: session.id, amount_total: session.amount_total },
+    idempotencyKey: `lifetime_purchased:${session.id}`,
+  });
 
   // A lifetime buyer must not continue paying a recurring subscription. The
   // purchase is recorded first, so a cancellation failure makes the webhook

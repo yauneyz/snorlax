@@ -33,8 +33,13 @@ import { sendInsightsPush, type InsightsPush } from "@/server/insights/push";
 const ERROR_PUSH_THROTTLE_MS = 15 * 60_000;
 
 /** Milestones worth a phone buzz. Paid starts are deliberately absent: they follow from a trial
- * on a predictable schedule, whereas a trial start or a key pairing is the news. */
-const MILESTONE_PUSH_EVENTS = new Set<AnalyticsEventName>(["trial_started", "usb_key_paired"]);
+ * on a predictable schedule, whereas a trial start, a lifetime purchase or a first key pairing
+ * is the news. */
+const MILESTONE_PUSH_EVENTS = new Set<AnalyticsEventName>([
+  "trial_started",
+  "lifetime_purchased",
+  "usb_key_paired",
+]);
 
 /** Channel context for a request. Written to the person once, and onto each event row. */
 export type Attribution = {
@@ -299,7 +304,7 @@ export async function track(input: TrackInput): Promise<void> {
     } else {
       await fanoutToPosthog(input);
       // Only on a fresh row, so a replayed desktop flush or a retried webhook can't re-push.
-      if (MILESTONE_PUSH_EVENTS.has(input.event)) {
+      if (MILESTONE_PUSH_EVENTS.has(input.event) && (await isFirstForPerson(db, input, personId))) {
         await pushMilestone(db, input, personId);
       }
     }
@@ -309,6 +314,47 @@ export async function track(input: TrackInput): Promise<void> {
     }
   } catch (err) {
     await captureException(err, { scope: "analytics.track", event: input.event });
+  }
+}
+
+/**
+ * Only a person's first key pairing is news — pairing a second or replacement key isn't, so it
+ * still lands in analytics_events (the funnel takes min()) but doesn't buzz the phone.
+ * Called after this event's own row is inserted, so "first" means a count of exactly one.
+ * Scoped by person when resolved (catches a second key paired on another device), falling back
+ * to the device. trial_started is already once-per-person via its idempotency key. A failed
+ * lookup pushes anyway: a duplicate buzz beats a missed first pairing.
+ */
+async function isFirstForPerson(
+  db: ReturnType<typeof supabaseAdmin>,
+  input: TrackInput,
+  personId: string | null,
+): Promise<boolean> {
+  if (input.event !== "usb_key_paired") return true;
+  try {
+    let query;
+    if (personId) {
+      query = db
+        .from("analytics_events_resolved")
+        .select("id", { count: "exact", head: true })
+        .eq("event", input.event)
+        .eq("person_id", personId);
+    } else if (input.deviceId) {
+      query = db
+        .from("analytics_events")
+        .select("id", { count: "exact", head: true })
+        .eq("event", input.event)
+        .eq("device_id", input.deviceId);
+    } else {
+      return true;
+    }
+    const { count, error } = await query;
+    if (error) throw new Error(`first-pairing check failed: ${error.message}`);
+    // 0 means the row was filtered out (an ignored person): keep the pre-existing behaviour.
+    return (count ?? 0) <= 1;
+  } catch (err) {
+    await captureException(err, { scope: "analytics.isFirstForPerson", event: input.event });
+    return true;
   }
 }
 
@@ -338,7 +384,9 @@ async function pushMilestone(
   const message: InsightsPush =
     input.event === "trial_started"
       ? { type: "trial_started", channel }
-      : { type: "usb_key_paired", channel, platform: input.platform };
+      : input.event === "lifetime_purchased"
+        ? { type: "lifetime_purchased", channel }
+        : { type: "usb_key_paired", channel, platform: input.platform };
   await sendInsightsPush(message);
 }
 

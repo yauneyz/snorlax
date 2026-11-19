@@ -6,6 +6,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export type InsightsPush =
   | { type: "trial_started"; channel: string }
+  | { type: "lifetime_purchased"; channel: string }
   | { type: "usb_key_paired"; channel: string; platform?: "win" | "mac" | "linux" | null }
   | { type: "app_error"; platform?: "win" | "mac" | "linux" | null; message: string };
 
@@ -19,6 +20,15 @@ function payloadFor(message: InsightsPush): Record<string, string> {
       type: message.type,
       title: "A new trial user! 🎉",
       body: `Someone just started a Talysman trial. Channel: ${message.channel}`,
+      channel: message.channel,
+    };
+  }
+
+  if (message.type === "lifetime_purchased") {
+    return {
+      type: message.type,
+      title: "A lifetime purchase! 💰",
+      body: `Someone just bought Talysman lifetime access. Channel: ${message.channel}`,
       channel: message.channel,
     };
   }

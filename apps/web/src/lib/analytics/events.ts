@@ -49,6 +49,7 @@ export const ANALYTICS_EVENT_NAMES = [
   "trial_ending_soon",
   "trial_started",
   "subscription_started",
+  "lifetime_purchased",
   "subscription_renewed",
   "payment_failed",
   "subscription_canceled",
