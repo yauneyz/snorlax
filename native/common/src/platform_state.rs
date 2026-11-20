@@ -252,12 +252,20 @@ impl PersistentState {
         file.sync_all()?;
         drop(file);
 
-        if paths::state_file().exists() {
-            // Best-effort: losing the `.bak` step still leaves the just-verified tmp file to
-            // rename into place, it just costs the recovery fallback for this one save.
-            let _ = fs::rename(paths::state_file(), paths::state_backup_file());
+        let state_path = paths::state_file();
+        if state_path.exists() {
+            // Stage the backup without moving the live state. A service restart between
+            // these renames must still find the old primary or its atomic replacement.
+            let backup_path = paths::state_backup_file();
+            let backup_tmp_path = backup_path.with_extension("bak.tmp");
+            if let Err(error) = fs::copy(&state_path, &backup_tmp_path)
+                .and_then(|_| fs::rename(&backup_tmp_path, &backup_path))
+            {
+                tracing::warn!("state: could not rotate backup: {error}");
+                let _ = fs::remove_file(&backup_tmp_path);
+            }
         }
-        fs::rename(&tmp_path, paths::state_file())?;
+        fs::rename(&tmp_path, state_path)?;
         Ok(())
     }
 }

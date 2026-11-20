@@ -3,13 +3,11 @@
 //! External volumes appear under /Volumes; the boot volume's entry there is a symlink to /, so
 //! symlinks are skipped. The per-volume UUID from `diskutil info` is the primary identity signal
 //! (the equivalent of the Windows volume serial); `.talysman/key.bin` is used only when no UUID
-//! is available. UUIDs are cached per mount point because presence polls every 3s and diskutil is
-//! not free.
+//! is available. Probe the current mount so a transient failure or a reused path cannot pin
+//! the wrong identity.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
 
 use crate::pairing;
 use crate::secure_store::{KeySecret, SecureStore};
@@ -76,48 +74,22 @@ fn candidate_mounts() -> Vec<PathBuf> {
     out
 }
 
-/// The "Volume UUID" reported by `diskutil info <mount>`, cached per mount point. Entries for
-/// mounts that disappear are evicted so a re-inserted drive is re-probed.
 fn volume_uuid(mount: &Path) -> Option<String> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap();
-    cache.retain(|path, _| path.exists());
-    if let Some(cached) = cache.get(mount) {
-        return cached.clone();
-    }
-    let uuid = query_volume_uuid(mount);
-    cache.insert(mount.to_path_buf(), uuid.clone());
-    uuid
-}
-
-fn query_volume_uuid(mount: &Path) -> Option<String> {
-    let out = Command::new("diskutil")
-        .arg("info")
+    let out = Command::new("/usr/sbin/diskutil")
+        .args(["info", "-plist"])
         .arg(mount)
         .output()
         .ok()?;
     if !out.status.success() {
         return None;
     }
-    parse_diskutil_volume_uuid(&String::from_utf8_lossy(&out.stdout))
+    parse_diskutil_volume_uuid(&out.stdout)
 }
 
-/// Pull the "Volume UUID" value out of `diskutil info` output.
-fn parse_diskutil_volume_uuid(output: &str) -> Option<String> {
-    for line in output.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        if key.trim() == "Volume UUID" {
-            let value = value.trim();
-            if value.is_empty() || value.eq_ignore_ascii_case("none") {
-                return None;
-            }
-            return Some(value.to_string());
-        }
-    }
-    None
+fn parse_diskutil_volume_uuid(output: &[u8]) -> Option<String> {
+    let info = plist::Value::from_reader(std::io::Cursor::new(output)).ok()?;
+    let uuid = info.as_dictionary()?.get("VolumeUUID")?.as_string()?.trim();
+    (!uuid.is_empty() && !uuid.eq_ignore_ascii_case("none")).then(|| uuid.to_owned())
 }
 
 fn key_file_path(drive_root: &str) -> PathBuf {
@@ -127,9 +99,12 @@ fn key_file_path(drive_root: &str) -> PathBuf {
 pub fn write_key_file(drive_root: &str, secret: &[u8]) -> std::io::Result<()> {
     let path = key_file_path(drive_root);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("creating the .talysman folder: {e}"))
+        })?;
     }
     std::fs::write(path, secret)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("writing .talysman/key.bin: {e}")))
 }
 
 pub fn read_key_file(drive_root: &str) -> Option<Vec<u8>> {
@@ -179,19 +154,14 @@ mod tests {
 
     #[test]
     fn parses_volume_uuid() {
-        let output = "\
-   Device Identifier:         disk4s1
-   Volume Name:               KEYSTICK
-   Mounted:                   Yes
-   Mount Point:               /Volumes/KEYSTICK
-   Volume UUID:               12345678-ABCD-4EF0-9876-543210FEDCBA
-";
+        let output = br#"<plist version="1.0"><dict><key>VolumeUUID</key>
+            <string>12345678-ABCD-4EF0-9876-543210FEDCBA</string></dict></plist>"#;
         assert_eq!(
             parse_diskutil_volume_uuid(output).as_deref(),
             Some("12345678-ABCD-4EF0-9876-543210FEDCBA")
         );
-        assert_eq!(parse_diskutil_volume_uuid("Mounted: Yes\n"), None);
-        assert_eq!(parse_diskutil_volume_uuid("Volume UUID: \n"), None);
+        assert_eq!(parse_diskutil_volume_uuid(b"<plist><dict/></plist>"), None);
+        assert_eq!(parse_diskutil_volume_uuid(b"invalid"), None);
     }
 
     #[test]
