@@ -4,6 +4,7 @@
  * cyan action signal, and monospaced small caps for anything instrument-like.
  */
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { cx } from '../../lib/utils.js';
 
 export function Card({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -141,7 +142,7 @@ export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
   return <textarea {...props} className={cx(FIELD, 'resize-none', props.className)} />;
 }
 
-/** Centered dialog over a dimmed backdrop. Closing is left to the caller (Esc / backdrop). */
+/** Portal out of scrolling/animated pages so fixed dialogs stay in the viewport. */
 export function Modal({
   title,
   onClose,
@@ -158,7 +159,7 @@ export function Modal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
       <button
         aria-label="Close"
@@ -177,7 +178,8 @@ export function Modal({
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

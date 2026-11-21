@@ -5,6 +5,32 @@
 import { test, expect } from '@playwright/test';
 import { launchApp } from './launch.js';
 
+test('emergency unlock confirmation stays visible after scrolling Settings', async () => {
+  const app = await launchApp();
+  try {
+    const win = await app.firstWindow();
+    await win.getByText('Connecting…').waitFor({ state: 'detached' });
+    await win.getByRole('button', { name: 'Settings', exact: true }).click();
+    await win.getByRole('button', { name: 'Use emergency unlock…' }).scrollIntoViewIfNeeded();
+    await win.getByRole('button', { name: 'Use emergency unlock…' }).click();
+    const dialog = win.getByRole('dialog', { name: 'Emergency unlock', exact: true });
+    const confirm = dialog.getByRole('button', { name: 'Use emergency unlock', exact: true });
+    await expect(confirm).toBeInViewport();
+    await expect.poll(() => dialog.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    })).toEqual(await win.evaluate(() => ({ x: 0, y: 0, width: innerWidth, height: innerHeight })));
+    // Scrolling the underlying page must not move the window-wide overlay.
+    await win.locator('main').evaluate((el) => { el.scrollTop = 0; });
+    await expect(confirm).toBeInViewport();
+    await confirm.click();
+    await expect(dialog).toBeHidden();
+    await expect(win.getByText('4', { exact: true })).toBeVisible();
+  } finally {
+    await app.close();
+  }
+});
+
 test('pausing needs the key, an emergency unlock does not', async () => {
   const app = await launchApp();
   try {
