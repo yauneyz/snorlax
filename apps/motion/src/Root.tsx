@@ -4,6 +4,8 @@ import { FPS, HEIGHT, WIDTH, s } from './theme';
 import { DEMOS } from './demos';
 import { GALLERY, Gallery } from './Gallery';
 import { PROMO_H, PROMO_W } from './promo/fx';
+import { ScreenCompositions } from './ads/screens';
+import { AdCompositions } from './ads';
 import { PROMO_HERO_SECONDS, PROMO_SHORT_SECONDS, PromoCover, PromoCoverVertical, PromoHero, PromoHeroVertical, PromoShort, VERTICAL_H } from './promo/Promo';
 
 export function Root() {
@@ -28,6 +30,9 @@ export function Root() {
       <Still id="promo-cover" component={PromoCover} width={PROMO_W} height={PROMO_H} />
       <Still id="promo-cover-vertical" component={PromoCoverVertical} width={PROMO_W} height={VERTICAL_H} />
       <Composition id="promo-short" component={PromoShort} durationInFrames={s(PROMO_SHORT_SECONDS)} fps={FPS} width={PROMO_W} height={PROMO_H} />
+      {/* Short-form ads (marketing/short-form): laptop-screen renders + the 9:16 ads themselves. */}
+      <ScreenCompositions />
+      <AdCompositions />
       <Composition id="gallery" component={Gallery} durationInFrames={GALLERY.length * FPS + 3 * FPS} fps={FPS} width={WIDTH} height={HEIGHT} />
     </>
   );

@@ -3,9 +3,11 @@
  * service enforces (architecture §7). The service receives only normalized input and never
  * has to parse user free-text.
  *
- * Domain rules:
+ * Domain rules (matching lives in native/engine/src/policy_match.rs, `PatternKind`):
  *  - lowercased, trimmed, surrounding scheme/path stripped ("https://YouTube.com/x" → "youtube.com")
- *  - a single leading "*." wildcard is preserved (matches the domain + all subdomains)
+ *  - a leading "*." is preserved (matches the domain + all subdomains, like a bare domain)
+ *  - any other "*" makes a wildcard pattern ("reddit.*", "*bet*.com"); "*" spans any characters
+ *  - "/…/" is a regular expression over the host, accepted only with `allowRegex`
  *  - obviously-invalid entries are dropped (collected in `rejected` for UI feedback)
  *  - de-duplicated, order-stable
  */
@@ -40,38 +42,132 @@ function stripToHost(input: string): string {
   let s = input.trim().toLowerCase();
   // Strip scheme.
   s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
-  // Strip credentials@, path, query, port.
+  // Strip credentials@, path, query, fragment, port.
   s = s.replace(/^[^/@]*@/, '');
   s = s.split('/')[0] ?? s;
   s = s.split('?')[0] ?? s;
+  s = s.split('#')[0] ?? s;
   s = s.split(':')[0] ?? s;
   return s.trim();
 }
 
-/** Normalize a single domain string. Returns null with a reason if invalid. */
-export function normalizeDomain(input: string): { domain: string } | { error: string } {
-  const raw = input.trim();
+/** Longest `/…/` entry kept; the engine compiles every one of them for every DNS query. */
+export const DOMAIN_REGEX_MAX_LENGTH = 256;
+
+// Punctuation that rides along when entries are copied out of prose, lists, or code.
+const LEADING_JUNK = /^[\s"'`“”‘’(<[{,;:!?•·–—-]+/;
+const TRAILING_JUNK = /[\s"'`“”‘’)>\]},;:!?.•·–—-]+$/;
+// Adblock-style network rules ("||example.com^$third-party") reduce to their host.
+const ADBLOCK_RULE = /^(?:@@)?\|\|?([^^$/]+)\^?(?:\$.*)?$/;
+
+/**
+ * Generous cleanup of one entry before validation: strips wrapping quotes/brackets, stray
+ * leading/trailing punctuation, invisible characters, and adblock `||host^` syntax. A `/…/` regex
+ * keeps its body untouched.
+ */
+export function cleanDomainEntry(input: string): string {
+  let s = String(input ?? '')
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .trim();
+  const regex = s.match(/^[\s"'`(<[{]*(\/.+\/)[\s"'`)>\]},;:!?.]*$/);
+  if (regex) return regex[1]!;
+  s = s.replace(LEADING_JUNK, '').replace(TRAILING_JUNK, '');
+  const adblock = s.match(ADBLOCK_RULE);
+  if (adblock) s = adblock[1]!;
+  return s.trim();
+}
+
+/** Is this entry a `/…/` regular expression? */
+export function isRegexDomainPattern(entry: string): boolean {
+  const s = entry.trim();
+  return s.length > 2 && s.startsWith('/') && s.endsWith('/');
+}
+
+/** Is this entry anything but a plain domain (a `*` wildcard past a leading "*.", or a regex)? */
+export function isDomainPattern(entry: string): boolean {
+  return isRegexDomainPattern(entry) || entry.trim().replace(/^\*\./, '').includes('*');
+}
+
+// Constructs JS accepts but the engine's regex dialect (Rust `regex-lite`) and Chrome's RE2 don't.
+const UNSUPPORTED_REGEX = /\(\?<?[=!]|\\[1-9]|\\k</;
+
+function normalizeRegex(raw: string): { domain: string } | { error: string } {
+  const source = raw.slice(1, -1);
+  if (raw.length > DOMAIN_REGEX_MAX_LENGTH) return { error: `regex longer than ${DOMAIN_REGEX_MAX_LENGTH} characters` };
+  if (UNSUPPORTED_REGEX.test(source)) return { error: 'lookarounds and backreferences are not supported' };
+  let re: RegExp;
+  try {
+    re = new RegExp(source, 'i');
+  } catch (e) {
+    return { error: `invalid regex (${(e as Error).message.replace(/^Invalid regular expression: /, '')})` };
+  }
+  if (re.test('')) return { error: 'regex matches every website' };
+  return { domain: raw };
+}
+
+const GLOB_LABEL_RE = /^[a-z0-9*-]+$/;
+
+function normalizeGlob(host: string): { domain: string } | { error: string } {
+  const glob = host.replace(/\*{2,}/g, '*');
+  if (!/[a-z0-9]/.test(glob)) return { error: 'wildcard needs some letters or digits' };
+  for (const label of glob.split('.')) {
+    if (!label) return { error: 'empty label' };
+    if (!GLOB_LABEL_RE.test(label)) return { error: `invalid label "${label}"` };
+  }
+  return { domain: glob };
+}
+
+/** Internationalized names ("bücher.de") are stored in their ASCII (punycode) form. */
+function toAsciiHost(host: string): string {
+  if (/^[!-~]*$/.test(host)) return host;
+  try {
+    return new URL(`http://${host}`).hostname;
+  } catch {
+    return host;
+  }
+}
+
+export interface NormalizeDomainOptions {
+  /** Accept `/…/` regular expressions (the Settings opt-in). Policies already holding one keep it. */
+  allowRegex?: boolean;
+}
+
+/** Normalize a single domain, wildcard, or regex entry. Returns an error reason if invalid. */
+export function normalizeDomain(
+  input: string,
+  options: NormalizeDomainOptions = {},
+): { domain: string } | { error: string } {
+  const raw = cleanDomainEntry(input);
   if (!raw) return { error: 'empty' };
 
-  let wildcard = false;
-  let host = stripToHost(raw);
+  if (isRegexDomainPattern(raw)) {
+    if (!options.allowRegex) return { error: 'regex entries are off (turn them on in Settings)' };
+    return normalizeRegex(raw);
+  }
 
+  let host = stripToHost(raw).replace(/\.+$/, '');
+  let leadingWildcard = false;
   if (host.startsWith('*.')) {
-    wildcard = true;
+    leadingWildcard = true;
     host = host.slice(2);
   }
   if (host.startsWith('.')) host = host.slice(1);
-
   if (!host) return { error: 'no host' };
-  if (host.includes('*')) return { error: 'wildcard only allowed as a leading "*."' };
 
+  if (host.includes('*')) {
+    const glob = normalizeGlob(host);
+    return 'error' in glob ? glob : { domain: leadingWildcard ? `*.${glob.domain}` : glob.domain };
+  }
+
+  host = toAsciiHost(host);
   const labels = host.split('.');
   if (labels.length < 2) return { error: 'must have at least two labels (e.g. example.com)' };
   for (const label of labels) {
     if (!LABEL_RE.test(label)) return { error: `invalid label "${label}"` };
   }
 
-  return { domain: wildcard ? `*.${host}` : host };
+  return { domain: leadingWildcard ? `*.${host}` : host };
 }
 
 function normalizeApp(app: AppRef): AppRef | null {
@@ -96,7 +192,8 @@ function normalizeDomainList(
   const seen = new Set<string>();
   const domains: string[] = [];
   for (const d of input ?? []) {
-    const res = normalizeDomain(d);
+    // Stored entries were validated when authored, so a regex survives the setting being off.
+    const res = normalizeDomain(d, { allowRegex: true });
     if ('error' in res) {
       rejected.push({ value: d, reason: res.error });
       continue;

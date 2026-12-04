@@ -520,6 +520,18 @@ impl Core {
     }
 
     /// Opt in/out of blocked-site counts. Turning it off deletes everything recorded. Never gated.
+    fn set_regex_domain_patterns_enabled(&mut self, enabled: bool) {
+        if self.state.settings.regex_domain_patterns_enabled == enabled {
+            return;
+        }
+        self.state.settings.regex_domain_patterns_enabled = enabled;
+        self.persist_state();
+        self.emit(
+            "settingsChanged",
+            json!({ "settings": self.state.settings.clone() }),
+        );
+    }
+
     fn set_blocked_site_stats_enabled(&mut self, enabled: bool) {
         if self.state.settings.blocked_site_stats_enabled == enabled {
             return;
@@ -730,13 +742,16 @@ impl Core {
             })?;
 
         let secret = if drive.serial.is_none() {
-            let secret = pairing::generate_secret();
-            usb::write_key_file(&drive.mount_point, &secret).map_err(|e| {
-                RpcError::new(
-                    err::INTERNAL,
-                    format!("Drive has no stable identifier and the fallback key file could not be written: {e}"),
-                )
-            })?;
+            // Reuse a key file another device already wrote so one drive can unlock several devices.
+            let (secret, needs_write) = pairing::drive_secret(usb::read_key_file(&drive.mount_point));
+            if needs_write {
+                usb::write_key_file(&drive.mount_point, &secret).map_err(|e| {
+                    RpcError::new(
+                        err::INTERNAL,
+                        format!("Drive has no stable identifier and the fallback key file could not be written: {e}"),
+                    )
+                })?;
+            }
             Some(pairing::hash_secret(&secret))
         } else {
             None
@@ -890,6 +905,14 @@ impl Core {
                     .and_then(|v| v.as_bool())
                     .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
                 self.set_tray_icon_enabled(enabled);
+                Ok(ok())
+            }
+            "setRegexDomainPatternsEnabled" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
+                self.set_regex_domain_patterns_enabled(enabled);
                 Ok(ok())
             }
             "setStreakBadgeEnabled" => {

@@ -9,7 +9,14 @@ import {
   newProfileId,
   nextProfileColor,
 } from '@talysman/shared';
-import { normalizeDomain, siblingsFor } from '@talysman/core/browser';
+import {
+  DOMAIN_IMPORT_MAX_BYTES,
+  isDomainPattern,
+  isRegexDomainPattern,
+  normalizeDomain,
+  parseDomainRules,
+  siblingsFor,
+} from '@talysman/core/browser';
 import { prepareDomainPaste } from '../lib/domainPaste.js';
 import { listInstalledApps } from '../lib/bridge.js';
 import { runCommand, saveProfile as saveProfileCommand } from '../lib/engine.js';
@@ -186,11 +193,18 @@ function EntryChip({
 
 /** A website chip, with covered sibling hosts available on hover. */
 function DomainChip({ d, onRemove }: { d: string; onRemove: (d: string) => void }) {
-  const siblings = siblingsFor(d);
+  const siblings = isDomainPattern(d) ? [] : siblingsFor(d);
+  const detail = isRegexDomainPattern(d)
+    ? 'Regular expression, matched against each website address'
+    : isDomainPattern(d)
+      ? 'Wildcard: * matches anything'
+      : siblings.length > 0
+        ? `Also covers ${siblings.join(', ')}`
+        : undefined;
   return (
     <EntryChip
       label={d}
-      detail={siblings.length > 0 ? `Also covers ${siblings.join(', ')}` : undefined}
+      detail={detail}
       mono
       onRemove={() => onRemove(d)}
     />
@@ -211,8 +225,8 @@ function UpgradeLink({ onUpgrade }: { onUpgrade: () => void }) {
 }
 
 /**
- * One "Always block" / "Always allow" list, edited in place: add one, paste many, and a search box
- * once the list is long enough to need one.
+ * One "Always block" / "Always allow" list, edited in place: add one, paste many, import a file of
+ * rules (one per line), and a search box once the list is long enough to need one.
  */
 function DomainListEditor({
   title,
@@ -244,6 +258,8 @@ function DomainListEditor({
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [pending, setPending] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInput = React.useRef<HTMLInputElement>(null);
   const limitId = React.useId();
   const searchable = domains.length > 8;
 
@@ -265,10 +281,7 @@ function DomainListEditor({
   }
 
   async function submitPaste() {
-    const parsed = pasteText
-      .split(/[\n,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parsed = parseDomainRules(pasteText);
     if (parsed.length === 0 || pending || limitReached) return;
     setPending(true);
     try {
@@ -276,6 +289,28 @@ function DomainListEditor({
         setPasteText('');
         setPasteOpen(false);
       }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function importFile(file: File | undefined) {
+    if (!file || pending || limitReached) return;
+    setImportError(null);
+    if (file.size > DOMAIN_IMPORT_MAX_BYTES) {
+      setImportError(`“${file.name}” is too large (the limit is ${DOMAIN_IMPORT_MAX_BYTES / 1024 / 1024} MB).`);
+      return;
+    }
+    setPending(true);
+    try {
+      const parsed = parseDomainRules(await file.text());
+      if (parsed.length === 0) {
+        setImportError(`No websites found in “${file.name}”.`);
+        return;
+      }
+      await onAddMany(parsed);
+    } catch (e) {
+      setImportError(`Could not read “${file.name}”: ${(e as Error).message}`);
     } finally {
       setPending(false);
     }
@@ -317,6 +352,11 @@ function DomainListEditor({
         </p>
       )}
       <InlineFeedback feedback={feedback} />
+      {importError && (
+        <p role="alert" className="mt-2 text-caption text-warn">
+          {importError}
+        </p>
+      )}
 
       {pasteOpen && (
         <div className="mt-2">
@@ -324,7 +364,7 @@ function DomainListEditor({
             rows={4}
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
-            placeholder={'One per line, or comma-separated\nreddit.com\nyoutube.com'}
+            placeholder={'One per line, or comma-separated\nreddit.com\n*.tiktok.com\nreddit.*'}
             disabled={limitReached || pending}
             autoFocus
             className="font-mono"
@@ -366,6 +406,25 @@ function DomainListEditor({
             Paste many
           </button>
         )}
+        <button
+          onClick={() => fileInput.current?.click()}
+          disabled={limitReached || pending}
+          title="A text file with one website or rule per line (hosts and adblock lists work too)"
+          className="shrink-0 text-caption font-medium text-slate-450 transition hover:text-slate-200 disabled:opacity-45"
+        >
+          Import file
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".txt,.list,.conf,.csv,.hosts,text/plain"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            void importFile(file);
+          }}
+        />
       </div>
 
       <div className="mt-3 flex max-h-[280px] flex-wrap items-start gap-1.5 overflow-y-auto">
@@ -409,6 +468,8 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
   const keyPresent = useFocusStore((s) => s.keyPresent);
   const productLimits = useFocusStore((s) => s.productLimits);
   const aiMode = useFocusStore((s) => s.aiMode);
+  const regexEnabled = useFocusStore((s) => s.settings.regexDomainPatternsEnabled);
+  const patternHint = `subdomains included · * is a wildcard (reddit.*)${regexEnabled ? ' · /…/ is a regex' : ''}`;
   // Which profile the editor is pointed at. `null` shows the default profile. Remembered across
   // visits; a stale id (deleted profile) falls through to the default below.
   const [selectedId, setSelectedIdState] = useState<string | null>(readLastProfile);
@@ -635,7 +696,7 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
       setFeedback(target, `Free supports up to ${max} ${target} websites.`);
       return false;
     }
-    const normalized = normalizeDomain(domain);
+    const normalized = normalizeDomain(domain, { allowRegex: regexEnabled });
     if ('error' in normalized) {
       setFeedback(target, `Cannot add “${domain}”: ${normalized.error}.`);
       return false;
@@ -666,7 +727,9 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     const max = blocked ? maxBlocked : maxAllowed;
     const count = blocked ? blockedEntryCount : domains.length;
     const room = max === null ? Infinity : Math.max(0, max - count);
-    const { additions, duplicates, overLimit, invalid } = prepareDomainPaste(raw, domains, room);
+    const { additions, duplicates, overLimit, invalid, rejected } = prepareDomainPaste(raw, domains, room, {
+      allowRegex: regexEnabled,
+    });
     setFeedback(target, null);
     if (additions.length > 0 && !(await saveDomainList([...domains, ...additions], target)))
       return false;
@@ -676,7 +739,8 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
         `Added ${additions.length}`,
         duplicates > 0 && `${duplicates} already listed or repeated`,
         overLimit > 0 && `${overLimit} over the Free limit`,
-        invalid > 0 && `${invalid} invalid`,
+        invalid > 0 &&
+          `${invalid} invalid${rejected[0] ? ` (“${rejected[0].value}”: ${rejected[0].reason})` : ''}`,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -1216,7 +1280,7 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
               <DomainListEditor
                 key={selected?.id}
                 title={SMART_FILTERING_ENABLED ? 'Always block' : 'Block list'}
-                hint="*.example.com covers subdomains"
+                hint={patternHint}
                 placeholder="reddit.com"
                 domains={policy.blockedDomains}
                 onAdd={addBlockedDomain}

@@ -498,6 +498,25 @@ extension engine (`apps/extension/src/site-engine.js`) evaluates it per page, an
 4. `enabledPremadeLists` → block.
 5. `defaultAction`.
 
+**List entries** in `blockedDomains`/`allowedDomains` come in three kinds (`PatternKind` in
+`native/engine/src/policy_match.rs`; the extension mirrors it in `domain-pattern.js`). Every kind
+also covers subdomains:
+- a domain, `reddit.com` or `*.reddit.com`;
+- a glob, `reddit.*` or `*bet*.com`, where `*` spans any characters, dots included;
+- a regex, `/^(bet|casino)/`, case-insensitive and unanchored. Authoring one is opt-in
+  (Settings → `regexDomainPatternsEnabled`), but enforcement always honors a stored one.
+
+Only plain domains reach the DNS sinkholes (dnsmasq, `/etc/hosts`) and the IP backstops. Globs and
+regexes are enforced by the per-query layers:
+- Windows DNS interception;
+- the engine's own decisions (Android included);
+- the extension, where globs become DNR `regexFilter` rules and regexes are checked by `decide()` on
+  each top-level navigation.
+
+Their restrictiveness is compared by spelling, since matched sets can't be sampled. Dropping a
+pattern from the block list is a relaxation, and so is adding one to the allow list while a
+blocking default or a premade list could be exempted by it.
+
 Classic presets are just shapes of this:
 - blacklist: `allow` default plus a block list;
 - whitelist: `block` default plus an allow list;

@@ -169,7 +169,8 @@ fn sinkhole_names(domains: &[String]) -> Vec<String> {
             out.push(name);
         }
     };
-    for domain in domains {
+    // Glob/regex entries name no concrete host; the browser extension enforces them.
+    for domain in domains.iter().filter(|d| talysman_common::policy_match::is_plain_domain(d)) {
         let base = domain
             .trim()
             .trim_start_matches("*.")

@@ -85,9 +85,11 @@ export interface SiteDefinition {
   hosts: string[];
   /**
    * Exact hostnames that serve the site's app. Any other subdomain of `hosts` is classified as
-   * `fallbackFeature` without route matching.
+   * `nonAppHostFeature` (or `fallbackFeature` by default) without route matching.
    */
   appHosts: string[];
+  /** Feature for subdomains outside the app, such as developer and business portals. */
+  nonAppHostFeature?: string;
   /** Asset/CDN domains the site's pages need; allowed through for sub-resources only. */
   networkDomains: string[];
   /** This site's feature schema. */

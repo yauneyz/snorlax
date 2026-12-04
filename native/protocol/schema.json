@@ -82,7 +82,8 @@
       "smartFilteringEnabled": "boolean",
       "blockedSiteStatsEnabled": "boolean",
       "confirmWhenOffEnabled": "boolean",
-      "confirmMessage": "string"
+      "confirmMessage": "string",
+      "regexDomainPatternsEnabled": "boolean"
     },
     "ConfirmWhenOff": {
       "policy": "Policy",
@@ -192,6 +193,14 @@
       }
     },
     "setStreakBadgeEnabled": {
+      "params": {
+        "enabled": "boolean"
+      },
+      "result": {
+        "ok": true
+      }
+    },
+    "setRegexDomainPatternsEnabled": {
       "params": {
         "enabled": "boolean"
       },

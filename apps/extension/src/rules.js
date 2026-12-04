@@ -10,6 +10,7 @@
 // page; all other matching requests are blocked without entering the extension process.
 
 import { SITE_CATALOG } from './site-catalog.js';
+import { hostMatchesEntry, patternGlobBody, patternGlobToRegexSource, patternKind } from './domain-pattern.js';
 
 /** @typedef {import('./site-engine.js').EngineState} State */
 
@@ -54,14 +55,15 @@ function allowRule(id, condition, priority = ALLOW_PRIORITY) {
 }
 
 /**
- * Normalize one policy domain into a DNR `requestDomains` entry: strip a leading `*.` wildcard,
- * lowercase, and drop a trailing dot. `requestDomains` already matches subdomains, so
- * `reddit.com` covers `www.reddit.com`, `*.reddit.com`, etc. Returns null for empty input.
+ * Normalize one plain policy domain into a DNR `requestDomains` entry: strip a leading `*.`
+ * wildcard, lowercase, and drop a trailing dot. `requestDomains` already matches subdomains, so
+ * `reddit.com` covers `www.reddit.com`, `*.reddit.com`, etc. Returns null for empty input and for
+ * glob/regex entries, which `requestDomains` can't express (see `patternConditionsFor`).
  * @param {string} d
  * @returns {string|null}
  */
 export function normalizeDomain(d) {
-  if (!d) return null;
+  if (!d || patternKind(d) !== 'domain') return null;
   let h = String(d).trim().toLowerCase();
   if (h.startsWith('*.')) h = h.slice(2);
   if (h.endsWith('.')) h = h.slice(0, -1);
@@ -94,10 +96,7 @@ export function normalizeDomains(domains) {
  * @returns {boolean}
  */
 export function hostnameMatchesDomain(hostname, domain) {
-  const normalized = normalizeDomain(domain);
-  if (!normalized || !hostname) return false;
-  const h = String(hostname).toLowerCase();
-  return h === normalized || h.endsWith(`.${normalized}`);
+  return hostMatchesEntry(hostname, domain);
 }
 
 /**
@@ -116,6 +115,27 @@ export function hostnameMatchesAny(hostname, domains) {
  */
 function domainConditionsFor(domains) {
   return domains.length > 0 ? [{ requestDomains: domains }] : [];
+}
+
+/**
+ * Glob entries DNR gets at most (each costs two regex rules; Chrome allows 1000 per extension).
+ * Past it, blocked globs are still caught on top-level navigation by `decide()`.
+ */
+export const MAX_DNR_GLOBS = 200;
+
+/**
+ * DNR conditions for one list's `*` globs: a `regexFilter` matching the URL's host (or a parent
+ * domain of it) against the glob. `/…/` regex entries get none — a host regex can't be confined
+ * to the host part of a URL in RE2 — so they're enforced by `decide()` on navigation only.
+ * @param {string[]} entries
+ * @param {number} budget
+ * @returns {object[]}
+ */
+function patternConditionsFor(entries, budget) {
+  const globs = [...new Set((entries || []).filter((e) => patternKind(e) === 'glob').map(patternGlobBody))];
+  return globs.slice(0, Math.max(0, budget)).map((glob) => ({
+    regexFilter: `^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(?:[^/?#:@]*\\.)?${patternGlobToRegexSource(glob)}(?::[0-9]+)?(?:[/?#]|$)`,
+  }));
 }
 
 /**
@@ -147,8 +167,12 @@ export function buildRules(state) {
 
   const blocked = normalizeDomains(state.blockedDomains);
   const allowed = normalizeDomains(state.allowedDomains);
-  const blockedConditions = domainConditionsFor(blocked);
-  const allowedConditions = domainConditionsFor(allowed);
+  const blockedGlobs = patternConditionsFor(state.blockedDomains, MAX_DNR_GLOBS);
+  const blockedConditions = [...domainConditionsFor(blocked), ...blockedGlobs];
+  const allowedConditions = [
+    ...domainConditionsFor(allowed),
+    ...patternConditionsFor(state.allowedDomains, MAX_DNR_GLOBS - blockedGlobs.length),
+  ];
 
   let id = 1;
   const rules = [];
@@ -179,7 +203,7 @@ export function buildRules(state) {
     const site = SITE_CATALOG[siteId];
     if (!site) continue;
     // A hard block on the site outranks its site rule; skip it entirely.
-    if (site.hosts.some((host) => blocked.some((domain) => hostnameMatchesDomain(host, domain)))) continue;
+    if (site.hosts.some((host) => (state.blockedDomains || []).some((domain) => hostnameMatchesDomain(host, domain)))) continue;
     for (const siteRule of siteRules(site)) rules.push({ ...siteRule, id: id++ });
   }
 

@@ -54,6 +54,8 @@ export function Settings() {
   const setTrayIconEnabled = useFocusStore((s) => s.setTrayIconEnabled);
   const streakBadgeEnabled = useFocusStore((s) => s.settings.streakBadgeEnabled);
   const setStreakBadgeEnabled = useFocusStore((s) => s.setStreakBadgeEnabled);
+  const regexEnabled = useFocusStore((s) => s.settings.regexDomainPatternsEnabled);
+  const setRegexEnabled = useFocusStore((s) => s.setRegexDomainPatternsEnabled);
   const confirmEnabled = useFocusStore((s) => s.settings.confirmWhenOffEnabled);
   const confirmMessage = useFocusStore((s) => s.settings.confirmMessage);
   const setConfirmWhenOff = useFocusStore((s) => s.setConfirmWhenOff);
@@ -84,6 +86,8 @@ export function Settings() {
   const [handshakeError, setHandshakeError] = useState<string | null>(null);
   const [streakBusy, setStreakBusy] = useState(false);
   const [streakError, setStreakError] = useState<string | null>(null);
+  const [regexBusy, setRegexBusy] = useState(false);
+  const [regexError, setRegexError] = useState<string | null>(null);
   const [trayBusy, setTrayBusy] = useState(false);
   const [trayError, setTrayError] = useState<string | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -199,6 +203,18 @@ export function Settings() {
       setStreakError((e as Error).message);
     } finally {
       setStreakBusy(false);
+    }
+  }
+
+  async function toggleRegex() {
+    setRegexBusy(true);
+    setRegexError(null);
+    try {
+      await setRegexEnabled(!regexEnabled);
+    } catch (e) {
+      setRegexError((e as Error).message);
+    } finally {
+      setRegexBusy(false);
     }
   }
 
@@ -475,6 +491,23 @@ export function Settings() {
             </Button>
           </div>
           {trayError && <p className="text-body text-warn">{trayError}</p>}
+        </div>
+      </Card>
+
+      <Card>
+        <CardTitle hint="Write /…/ in a block or allow list to match website addresses with a regular expression, e.g. /^(bet|casino)/. Wildcards like reddit.* always work. Turning this off keeps the regex entries you already have.">
+          Regex in website lists
+        </CardTitle>
+        <div className="flex flex-col gap-3 text-body text-slate-300">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-medium text-slate-100">
+              Status: <Badge tone={regexEnabled ? 'ok' : 'neutral'}>{regexEnabled ? 'On' : 'Off'}</Badge>
+            </span>
+            <Button variant={regexEnabled ? 'ghost' : 'primary'} disabled={regexBusy} onClick={() => toggleRegex()}>
+              {regexEnabled ? 'Turn off' : 'Turn on'}
+            </Button>
+          </div>
+          {regexError && <p className="text-body text-warn">{regexError}</p>}
         </div>
       </Card>
 

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Python with pillow/numpy/opencv/scipy/pyyaml from nixpkgs (built once into the work dir).
+WORK="${TSH_WORK:-$HOME/Games/VideoAI/projects/talysman-shorts}"
+if [[ ! -x "$WORK/pyenv/bin/python3" ]]; then
+  nix build --impure -o "$WORK/pyenv" --expr 'let p = import <nixpkgs> {}; in p.python3.withPackages (ps: [ps.pillow ps.numpy ps.opencv4 ps.requests ps.pyyaml ps.scipy])' >&2
+fi
+exec "$WORK/pyenv/bin/python3" "$@"

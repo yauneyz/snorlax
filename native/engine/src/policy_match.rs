@@ -1,23 +1,170 @@
-//! Pure domain matching against a [`Policy`], shared by every native backend. Mirrors the intent
-//! of `packages/core/src/policyNormalize.ts` matching (wildcards are a leading "*.").
+//! Pure domain matching against a [`Policy`], shared by every native backend. Mirrors
+//! `packages/core/src/policyNormalize.ts` (authoring) and `apps/extension/src/domain-pattern.js`
+//! (the extension's copy of [`host_matches`]).
 //!
 //! This is the half of policy matching that depends on the *policy schema* rather than on the OS,
 //! so it lives beside the model in [`crate::policy`]. Each backend still owns the parts that are
 //! genuinely platform-specific — the browser image-name table and app matching, which differ by
 //! executable naming convention (`chrome.exe` vs `google-chrome`).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use regex_lite::{Regex, RegexBuilder};
+
 use crate::policy::{AppRef, Policy, RuleAction};
 use crate::premade_lists;
 
-/// Does `host` match `pattern`? `pattern` may be exact ("youtube.com") or a leading wildcard
-/// ("*.reddit.com" matches reddit.com and any subdomain).
+/// How a `blockedDomains` / `allowedDomains` entry matches hosts. Every kind covers subdomains:
+/// an entry matches a host when it matches the host itself or any of its parent domains.
+///
+/// - `Domain`: "reddit.com" or "*.reddit.com" (the leading `*.` is redundant but accepted).
+/// - `Glob`: any other `*`, which matches any run of characters, dots included ("reddit.*",
+///   "*bet*.com", "news.*.org").
+/// - `Regex`: "/…/", a case-insensitive, unanchored regular expression over the host. Authoring is
+///   opt-in (Settings); enforcement always honors one that is in the policy.
+///
+/// Only `Domain` entries name concrete hosts, so only they reach the DNS sinkholes and the IP
+/// backstops (see [`is_plain_domain`]). Patterns are enforced by the per-query layers: the browser
+/// extension, Windows' DNS interception, Android, and the engine's own decisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternKind {
+    Domain,
+    Glob,
+    Regex,
+}
+
+/// The source of a `/…/` regex entry, without its slashes.
+pub fn regex_source(pattern: &str) -> Option<&str> {
+    let p = pattern.trim();
+    (p.len() > 2 && p.starts_with('/') && p.ends_with('/')).then(|| &p[1..p.len() - 1])
+}
+
+pub fn pattern_kind(pattern: &str) -> PatternKind {
+    if regex_source(pattern).is_some() {
+        PatternKind::Regex
+    } else if pattern.trim().trim_start_matches("*.").contains('*') {
+        PatternKind::Glob
+    } else {
+        PatternKind::Domain
+    }
+}
+
+/// Does this entry name one concrete domain (plus its subdomains)? Only these can be fed to a
+/// DNS sinkhole or resolved to IPs.
+pub fn is_plain_domain(pattern: &str) -> bool {
+    pattern_kind(pattern) == PatternKind::Domain
+}
+
+/// The domain a plain entry names ("*.Reddit.com." → "reddit.com").
+pub fn domain_base(pattern: &str) -> String {
+    pattern.trim().trim_start_matches("*.").trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// A canonical spelling for comparing entries: regex source is case-sensitive (`\D` ≠ `\d`), the
+/// rest is not.
+pub fn pattern_key(pattern: &str) -> String {
+    match pattern_kind(pattern) {
+        PatternKind::Regex => pattern.trim().to_string(),
+        PatternKind::Glob => glob_body(pattern),
+        PatternKind::Domain => domain_base(pattern),
+    }
+}
+
+/// A glob, lowercased, with runs of `*` collapsed and the redundant leading `*.` dropped (every
+/// entry already covers subdomains).
+fn glob_body(pattern: &str) -> String {
+    let lower = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+    let mut out = String::with_capacity(lower.len());
+    for c in lower.trim_start_matches("*.").chars() {
+        if !(c == '*' && out.ends_with('*')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A concrete host `pattern` certainly matches, for sampling restrictiveness: the domain itself,
+/// or a glob with each `*` filled in. `None` for a regex.
+pub fn pattern_witness(pattern: &str) -> Option<String> {
+    match pattern_kind(pattern) {
+        PatternKind::Domain => Some(domain_base(pattern)).filter(|d| !d.is_empty()),
+        PatternKind::Glob => Some(glob_body(pattern).replace('*', "x")),
+        PatternKind::Regex => None,
+    }
+}
+
+/// Iterative `*` glob match (no other metacharacters), linear-ish with single backtrack point.
+fn glob_match(glob: &[u8], text: &[u8]) -> bool {
+    let (mut g, mut t) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if g < glob.len() && glob[g] == b'*' {
+            star = Some((g, t));
+            g += 1;
+        } else if g < glob.len() && glob[g] == text[t] {
+            g += 1;
+            t += 1;
+        } else if let Some((sg, st)) = star {
+            g = sg + 1;
+            t = st + 1;
+            star = Some((sg, st + 1));
+        } else {
+            return false;
+        }
+    }
+    glob[g..].iter().all(|&c| c == b'*')
+}
+
+const REGEX_CACHE_MAX: usize = 1024;
+
+/// Compiled `/…/` entries, shared across calls (DNS interception matches every query against the
+/// whole list). `None` caches a source that failed to compile, which then matches nothing; the
+/// authoring side rejects those before they reach a policy.
+fn compiled_regex(source: &str) -> Option<Arc<Regex>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<Regex>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hit) = cache.get(source) {
+        return hit.clone();
+    }
+    if cache.len() >= REGEX_CACHE_MAX {
+        cache.clear();
+    }
+    let compiled = RegexBuilder::new(source).case_insensitive(true).build().ok().map(Arc::new);
+    cache.insert(source.to_string(), compiled.clone());
+    compiled
+}
+
+/// Is `source` a regex the engine can enforce?
+pub fn regex_compiles(source: &str) -> bool {
+    compiled_regex(source).is_some()
+}
+
+/// `host` and each parent domain of it, longest first ("a.b.com", "b.com", "com").
+fn host_and_parents(host: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(host).chain(host.match_indices('.').map(move |(i, _)| &host[i + 1..]))
+}
+
+/// Does `host` match `pattern` (see [`PatternKind`])? Every kind covers subdomains: "reddit.com"
+/// matches "old.reddit.com", and so do "reddit.*" and "/^reddit\.com$/".
 pub fn host_matches(host: &str, pattern: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let pattern = pattern.trim().to_ascii_lowercase();
-    if let Some(base) = pattern.strip_prefix("*.") {
-        host == base || host.ends_with(&format!(".{base}"))
-    } else {
-        host == pattern || host.ends_with(&format!(".{pattern}"))
+    match pattern_kind(pattern) {
+        PatternKind::Domain => {
+            let base = domain_base(pattern);
+            !base.is_empty() && (host == base || host.ends_with(&format!(".{base}")))
+        }
+        PatternKind::Glob => {
+            let glob = glob_body(pattern);
+            host_and_parents(&host).any(|h| glob_match(glob.as_bytes(), h.as_bytes()))
+        }
+        PatternKind::Regex => {
+            let Some(re) = regex_source(pattern).and_then(compiled_regex) else {
+                return false;
+            };
+            host_and_parents(&host).any(|h| re.is_match(h))
+        }
     }
 }
 
@@ -102,12 +249,21 @@ pub fn app_matches(app: &AppRef, target: &AppRef) -> bool {
 /// return true; any relaxation returns false. Mirrored in TS by
 /// packages/core/src/restrictiveness.ts.
 ///
+/// Glob and regex entries have no finite witness set, so they're compared conservatively instead:
+/// removing one from `blockedDomains`, or adding one to `allowedDomains` while something it could
+/// exempt is in force (a blocking default or a premade list), is a relaxation (see
+/// [`removed_patterns`], [`added_exempting_patterns`]). A glob's filled-in sample still joins the
+/// witnesses, so plain entries are checked against it.
+///
 /// This is what gates un-keyed policy edits: loosening enforcement requires the USB key, so a
 /// false here is what forces the prompt.
 pub fn is_at_least_as_restrictive(prev: &Policy, next: &Policy) -> bool {
     if prev.universal_soft_block && (!next.universal_soft_block
         || next.sites.keys().any(|id| !prev.sites.contains_key(id))
         || next.allowed_domains.iter().any(|host| !prev.allowed_domains.contains(host))) {
+        return false;
+    }
+    if !removed_patterns(prev, next).is_empty() || !added_exempting_patterns(prev, next).is_empty() {
         return false;
     }
     let mut hosts: Vec<String> = Vec::new();
@@ -118,14 +274,7 @@ pub fn is_at_least_as_restrictive(prev: &Policy, next: &Policy) -> bool {
         .chain(next.blocked_domains.iter())
         .chain(next.allowed_domains.iter())
     {
-        let base = pattern
-            .trim()
-            .trim_start_matches("*.")
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        if !base.is_empty() {
-            hosts.push(base);
-        }
+        hosts.extend(pattern_witness(pattern));
     }
     hosts.extend(prev.site_network_domains());
     hosts.extend(next.site_network_domains());
@@ -177,15 +326,39 @@ pub fn is_at_least_as_restrictive(prev: &Policy, next: &Policy) -> bool {
         .all(|id| next.enabled_premade_lists.contains(id))
 }
 
+/// Glob/regex entries `prev` blocks that `next` no longer lists. Matched sets of patterns can't be
+/// compared, so dropping or rewriting one always counts as unblocking it.
+pub fn removed_patterns<'a>(prev: &'a Policy, next: &Policy) -> Vec<&'a String> {
+    let kept: std::collections::HashSet<String> = next.blocked_domains.iter().map(|p| pattern_key(p)).collect();
+    prev.blocked_domains
+        .iter()
+        .filter(|p| !is_plain_domain(p) && !kept.contains(&pattern_key(p)))
+        .collect()
+}
+
+/// Glob/regex entries `next` newly allows while something they could exempt is in force: a
+/// blocking default, or an enabled premade list.
+pub fn added_exempting_patterns<'a>(prev: &Policy, next: &'a Policy) -> Vec<&'a String> {
+    if next.default_action != RuleAction::Block && next.enabled_premade_lists.is_empty() {
+        return Vec::new();
+    }
+    let had: std::collections::HashSet<String> = prev.allowed_domains.iter().map(|p| pattern_key(p)).collect();
+    next.allowed_domains
+        .iter()
+        .filter(|p| !is_plain_domain(p) && !had.contains(&pattern_key(p)))
+        .collect()
+}
+
 /// Domains a DNS-layer sinkhole (dnsmasq on Linux, the `/etc/hosts` splice on macOS) should
-/// refuse: the user's own `blockedDomains` plus every domain in an enabled premade list, minus
-/// anything exempted by `allowedDomains`. Deliberately NOT fed into the IP-resolution backstops
-/// (pf/nftables/WinDivert IP tables) — those resolve every entry to an IP on a timer, and doing
-/// that for tens of thousands of premade-list domains would be prohibitively expensive; premade
-/// lists rely on the DNS layer alone.
+/// refuse: the user's own plain `blockedDomains` plus every domain in an enabled premade list,
+/// minus anything exempted by `allowedDomains`. Glob/regex entries name no concrete host, so they
+/// are left to the per-query layers (see [`PatternKind`]). Deliberately NOT fed into the
+/// IP-resolution backstops (pf/nftables/WinDivert IP tables) — those resolve every entry to an IP
+/// on a timer, and doing that for tens of thousands of premade-list domains would be prohibitively
+/// expensive; premade lists rely on the DNS layer alone.
 pub fn effective_dns_sinkhole_domains(policy: &Policy) -> std::collections::BTreeSet<String> {
     let mut out: std::collections::BTreeSet<String> =
-        policy.blocked_domains.iter().cloned().collect();
+        policy.blocked_domains.iter().filter(|p| is_plain_domain(p)).cloned().collect();
     for domain in premade_lists::expand_enabled(&policy.enabled_premade_lists) {
         if policy
             .allowed_domains
@@ -388,6 +561,75 @@ mod tests {
         assert!(host_matches("reddit.com.", "reddit.com"));
         assert!(!host_matches("notreddit.com", "reddit.com"));
         assert!(!host_matches("reddit.com.evil.com", "reddit.com"));
+    }
+
+    #[test]
+    fn globs_match_any_run_of_characters_and_cover_subdomains() {
+        assert_eq!(pattern_kind("reddit.*"), PatternKind::Glob);
+        assert_eq!(pattern_kind("*.reddit.com"), PatternKind::Domain);
+        assert!(host_matches("reddit.com", "reddit.*"));
+        assert!(host_matches("reddit.co.uk", "reddit.*"));
+        assert!(host_matches("old.reddit.com", "reddit.*"));
+        assert!(!host_matches("notreddit.com", "reddit.*"));
+        assert!(host_matches("sportsbet.com", "*bet*.com"));
+        assert!(host_matches("www.betfair.com", "*bet*.com"));
+        assert!(!host_matches("example.com", "*bet*.com"));
+        assert!(host_matches("news.ycombinator.com", "news.*.com"));
+        assert!(host_matches("a.news.foo.com", "*.news.*.com"));
+        assert!(host_matches("news.foo.com", "*.news.*.com"));
+        assert!(host_matches("WWW.REDDIT.COM", "Reddit.*"));
+    }
+
+    #[test]
+    fn regexes_are_case_insensitive_unanchored_and_cover_subdomains() {
+        assert_eq!(pattern_kind("/bet/"), PatternKind::Regex);
+        assert!(host_matches("sportsbet.io", "/bet/"));
+        assert!(host_matches("www.reddit.com", r"/^reddit\.com$/"));
+        assert!(!host_matches("reddit.com.evil.net", r"/^reddit\.com$/"));
+        assert!(host_matches("CASINO.example", "/casino/"));
+        assert!(host_matches("a1.cdn.net", r"/^a\d+\./"));
+        assert!(!host_matches("ab.cdn.net", r"/^a\d+\./"));
+        // An uncompilable regex matches nothing rather than panicking.
+        assert!(!host_matches("anything.com", "/(/"));
+    }
+
+    #[test]
+    fn only_plain_domains_reach_the_dns_sinkhole() {
+        let p = policy(&["reddit.com", "*.x.com", "*bet*.com", "/casino/"], &[], RuleAction::Allow);
+        let sinkhole = effective_dns_sinkhole_domains(&p);
+        assert!(sinkhole.contains("reddit.com"));
+        assert!(sinkhole.contains("*.x.com"));
+        assert_eq!(sinkhole.len(), 2);
+        assert!(is_host_blocked(&p, "sportsbet.com"));
+        assert!(is_host_blocked(&p, "onlinecasino.org"));
+    }
+
+    #[test]
+    fn dropping_or_narrowing_a_pattern_is_a_relaxation() {
+        let prev = policy(&["*bet*.com", "/casino/"], &[], RuleAction::Allow);
+        assert!(is_at_least_as_restrictive(&prev, &prev));
+        assert!(is_at_least_as_restrictive(&prev, &policy(&["*BET*.com", "/casino/", "x.com"], &[], RuleAction::Allow)));
+        assert!(!is_at_least_as_restrictive(&prev, &policy(&["/casino/"], &[], RuleAction::Allow)));
+        assert!(!is_at_least_as_restrictive(&prev, &policy(&["x*.com", "/casino/"], &[], RuleAction::Allow)));
+        assert!(!is_at_least_as_restrictive(&prev, &policy(&["*bet*.com", "/CASINO/"], &[], RuleAction::Allow)));
+        // Replacing a plain domain with a glob that covers it is fine.
+        assert!(is_at_least_as_restrictive(&policy(&["reddit.com"], &[], RuleAction::Allow), &policy(&["reddit.*"], &[], RuleAction::Allow)));
+        assert!(!is_at_least_as_restrictive(&policy(&["reddit.com"], &[], RuleAction::Allow), &policy(&["redd.*"], &[], RuleAction::Allow)));
+    }
+
+    #[test]
+    fn allowing_a_pattern_is_a_relaxation_only_when_it_can_exempt_something() {
+        let open = policy(&[], &[], RuleAction::Allow);
+        assert!(is_at_least_as_restrictive(&open, &policy(&[], &["*.edu"], RuleAction::Allow)));
+        let closed = policy(&[], &["docs.rs"], RuleAction::Block);
+        assert!(!is_at_least_as_restrictive(&closed, &policy(&[], &["docs.rs", "*.edu"], RuleAction::Block)));
+        assert!(!is_at_least_as_restrictive(&closed, &policy(&[], &["docs.rs", "/wiki/"], RuleAction::Block)));
+        let mut premade = open.clone();
+        premade.enabled_premade_lists = vec![PremadeListId::Shopping];
+        let mut exempted = premade.clone();
+        exempted.allowed_domains = vec!["amazon.*".into()];
+        assert!(!is_at_least_as_restrictive(&premade, &exempted));
+        assert!(is_at_least_as_restrictive(&exempted, &premade));
     }
 
     #[test]

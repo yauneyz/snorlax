@@ -47,6 +47,7 @@ export function validateSite(site: SiteDefinition): void {
     if (!features.has(feature)) throw new Error(`${at}: ${where} references unknown feature ${feature}`);
   };
   known(site.fallbackFeature, 'fallbackFeature');
+  if (site.nonAppHostFeature !== undefined) known(site.nonAppHostFeature, 'nonAppHostFeature');
   site.routes.forEach((route, index) => {
     const where = `${at} route ${index}`;
     known(route.feature, where);
@@ -66,7 +67,7 @@ export function validateSite(site: SiteDefinition): void {
   }
   // Site rules never block a page, so hiding a feature must hide something — and on the
   // feature's own pages, something there (otherwise its page would show it unchanged).
-  const pageFeatures = new Set([site.fallbackFeature, ...site.routes.map((route) => route.feature)]);
+  const pageFeatures = new Set([site.fallbackFeature, site.nonAppHostFeature, ...site.routes.map((route) => route.feature)]);
   for (const feature of site.features) {
     if (feature.locked) continue;
     const own = site.elements.filter((element) => element.feature === feature.id);
@@ -179,6 +180,7 @@ function runtimeSite(site: SiteDefinition) {
     label: site.label,
     hosts: site.hosts,
     appHosts: site.appHosts,
+    nonAppHostFeature: site.nonAppHostFeature,
     networkDomains: site.networkDomains,
     features: site.features.map(({ id, label, default: action, locked }) => ({ id, label, default: action, ...(locked ? { locked } : {}) })),
     routes: site.routes,
@@ -198,6 +200,7 @@ function nativeSite(site: SiteDefinition) {
     label: site.label,
     hosts: site.hosts,
     appHosts: site.appHosts,
+    nonAppHostFeature: site.nonAppHostFeature,
     networkDomains: site.networkDomains,
     features: site.features.map(({ id, label, default: action, locked }) => ({ id, label, default: action, locked: !!locked })),
     routes: site.routes.map(({ feature, host, path, query }) => ({ feature, ...(host ? { host } : {}), ...(path ? { path } : {}), ...(query ? { query } : {}) })),

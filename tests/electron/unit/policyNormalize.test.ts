@@ -16,8 +16,41 @@ describe('normalizeDomain', () => {
   it('rejects single-label hosts', () => {
     expect(normalizeDomain('localhost')).toHaveProperty('error');
   });
-  it('rejects interior wildcards', () => {
-    expect(normalizeDomain('foo.*.com')).toHaveProperty('error');
+  it('accepts wildcards anywhere and normalizes them', () => {
+    expect(normalizeDomain('foo.*.com')).toEqual({ domain: 'foo.*.com' });
+    expect(normalizeDomain('Reddit.*')).toEqual({ domain: 'reddit.*' });
+    expect(normalizeDomain('**bet**.com')).toEqual({ domain: '*bet*.com' });
+    expect(normalizeDomain('https://*.news.*.com/path')).toEqual({ domain: '*.news.*.com' });
+  });
+  it('rejects wildcards that would match everything or are malformed', () => {
+    expect(normalizeDomain('*')).toHaveProperty('error');
+    expect(normalizeDomain('*.*')).toHaveProperty('error');
+    expect(normalizeDomain('foo..*')).toHaveProperty('error');
+    expect(normalizeDomain('fo_o.*')).toHaveProperty('error');
+  });
+  it('takes /regex/ entries only when allowed, verbatim', () => {
+    expect(normalizeDomain('/casino|poker/')).toHaveProperty('error');
+    expect(normalizeDomain('/Casino\\d+/', { allowRegex: true })).toEqual({ domain: '/Casino\\d+/' });
+    expect(normalizeDomain('/(/', { allowRegex: true })).toHaveProperty('error');
+    expect(normalizeDomain('/.*/', { allowRegex: true })).toHaveProperty('error');
+    expect(normalizeDomain('/(?=bet)/', { allowRegex: true })).toHaveProperty('error');
+    expect(normalizeDomain('/(bet)\\1/', { allowRegex: true })).toHaveProperty('error');
+  });
+  it('cleans up stray punctuation, quotes, and list syntax', () => {
+    expect(normalizeDomain('reddit.com,')).toEqual({ domain: 'reddit.com' });
+    expect(normalizeDomain('"youtube.com".')).toEqual({ domain: 'youtube.com' });
+    expect(normalizeDomain('(x.com);')).toEqual({ domain: 'x.com' });
+    expect(normalizeDomain('<https://news.ycombinator.com/item?id=1>')).toEqual({ domain: 'news.ycombinator.com' });
+    expect(normalizeDomain('||ads.example.com^$third-party')).toEqual({ domain: 'ads.example.com' });
+    expect(normalizeDomain('\u200bexample.org\u00a0')).toEqual({ domain: 'example.org' });
+    expect(normalizeDomain('/bet/,', { allowRegex: true })).toEqual({ domain: '/bet/' });
+    expect(normalizeDomain('bücher.de')).toEqual({ domain: 'xn--bcher-kva.de' });
+  });
+  it('keeps stored regex entries when normalizing a whole policy', () => {
+    expect(normalizePolicy({ ...EMPTY_POLICY, blockedDomains: ['/casino/', 'reddit.*'] }).blockedDomains).toEqual([
+      '/casino/',
+      'reddit.*',
+    ]);
   });
   it('rejects empty input', () => {
     expect(normalizeDomain('   ')).toHaveProperty('error');

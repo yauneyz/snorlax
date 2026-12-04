@@ -107,3 +107,8 @@ apps/web/comp_codes_*.txt
 marketing/emails/
 .env.vercel
 .vercel
+
+# Short-form marketing renders (large media; kept local only)
+marketing/short-form/videos/
+__pycache__/
+marketing/short-form/pipeline/fonts/

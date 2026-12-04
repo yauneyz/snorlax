@@ -1,0 +1,97 @@
+# Shared references used across every video. `make.py <video> refs` generates any that are
+# missing; the approved files live in ~/Games/VideoAI/projects/talysman-shorts/refs/.
+# Changing a prompt or seed here regenerates that reference — and then every still/clip that
+# uses it — so do it deliberately: these are the cast and the prop.
+
+hero:
+  kind: image
+  # The creator / founder. Every on-camera shot of "him" is conditioned on this image.
+  seed: 1001
+  size: [1536, 2752]
+  prompt: >-
+    Candid smartphone photo, vertical, shot on an iPhone front camera at arm's length in a
+    lived-in apartment bedroom at night. A 26-year-old man with short messy dark brown hair,
+    light stubble, tired eyes, slightly olive skin, wearing a faded charcoal grey hoodie, looks
+    into the lens with a mildly exasperated half-smile. Behind him: an unmade bed with a grey
+    duvet, a desk with an open laptop glowing, a warm bedside lamp, posters slightly out of focus.
+    Natural mixed lighting from the laptop screen and the warm lamp, realistic skin texture with
+    pores, slight phone-camera noise, no beauty filter, authentic TikTok selfie look. No text,
+    no watermark.
+
+usb:
+  kind: image
+  # The key. An ordinary drive (Talysman pairs any USB drive) made recognisable by the orange tag.
+  seed: 3001
+  size: [1536, 2752]
+  prompt: >-
+    Product photo on a plain warm-grey seamless background, soft daylight. A small ordinary
+    USB-A flash drive with a matte black plastic body and a brushed silver metal connector,
+    attached by a small silver split ring to a short loop of bright orange woven fabric lanyard
+    tag. Nothing printed on the drive, no logo, no text. Shot from slightly above at three-quarter
+    angle, sharp focus, realistic plastic texture with tiny scuffs, soft shadow underneath.
+    Vertical composition, object centered, filling the middle third of the frame.
+
+friend:
+  kind: image
+  # The friend who introduces the founder in video 08.
+  seed: 3002
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone photo in a bright apartment living room in the afternoon. A
+    25-year-old woman with shoulder-length wavy auburn hair, freckles, a playful smirk, wearing a
+    cream knit sweater and small gold hoop earrings, stands close to the camera, holding the phone
+    at arm's length, looking straight into the lens with a mischievous expression. Behind her,
+    slightly out of focus: a couch, plants, a window with daylight. Realistic skin texture,
+    natural phone camera look, no beauty filter. No text.
+
+hero_voice:
+  kind: voice
+  # Qwen3-TTS VoiceDesign has no seed: regenerating gives a *different* voice. The approved
+  # take is kept as hero_voice.wav; every voiceover is cloned from it (Qwen3-TTS Base) and
+  # on-camera dialogue in r2v clips uses it as <Audio 1>.
+  instruct: >-
+    Young American guy in his mid twenties, mid-low pitch, casual Gen-Z delivery, slightly tired
+    and dry humored, intimate close-mic phone recording.
+  text: >-
+    Okay so, I kept disabling my own website blockers. Like, every single one. So I made one that
+    needs a physical USB key to turn off, and honestly? I kind of hate how well it works.
+
+friend_voice:
+  kind: voice
+  # The friend in video 08 (same caveat as hero_voice: the approved take is the reference).
+  instruct: >-
+    A 25-year-old American woman, bright and teasing, playful big-sister energy, quick casual
+    delivery, close phone-mic recording.
+  text: >-
+    Okay, so my friend built an app, and I need everyone to understand that he did this because
+    he cannot be trusted with the internet. At all. Like, genuinely.
+
+sloane:
+  kind: image
+  # The creator for videos 11–15 (clones of female-led viral shorts). A fictional, AI-generated
+  # person — every on-camera shot of "her" is conditioned on this image. Disclose as AI-generated.
+  seed: 5003
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone selfie, shot on an iPhone front camera at arm's length in a bright
+    apartment bedroom in soft morning daylight. A 24-year-old woman with long, loose, honey-blonde
+    hair with natural waves and slightly darker roots, warm hazel-green eyes, light freckles across
+    her nose, a bright easy smile showing a little teeth, natural glowing skin with light makeup
+    (mascara, a little blush, clear lip gloss), small gold hoop earrings and a thin gold necklace,
+    wearing an oversized soft white crewneck sweatshirt. She looks straight into the lens, head
+    tilted slightly, friendly and confident like a lifestyle creator mid-sentence. Behind her,
+    slightly out of focus: a white duvet, a rattan headboard, a window with sheer curtains and
+    morning light, a plant. Realistic skin texture with fine pores, natural phone-camera look,
+    slight noise, no heavy beauty filter. No text, no watermark.
+
+sloane_voice:
+  kind: voice
+  # Her voice (same caveat as hero_voice: VoiceDesign has no seed; the approved take is the
+  # reference). Voiceovers clone it; r2v dialogue uses it as <Audio N>.
+  instruct: >-
+    A 24-year-old American woman, warm and bubbly lifestyle-creator voice, mid-high pitch, quick
+    casual delivery with a little vocal fry, playful and confiding like talking to a best friend,
+    intimate close phone-mic recording.
+  text: >-
+    Okay, so I need to tell you guys about this, because I genuinely cannot be trusted with my own
+    laptop. Like, at all. So I did something kind of unhinged, and honestly? It worked.

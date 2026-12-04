@@ -326,6 +326,13 @@ export class MockServiceConnection implements ServiceConnection {
         return OK;
       }
 
+      case 'setRegexDomainPatternsEnabled': {
+        const enabled = (params as Params<'setRegexDomainPatternsEnabled'>).enabled;
+        this.settings = { ...this.settings, regexDomainPatternsEnabled: enabled };
+        this.emit('settingsChanged', { settings: this.settings });
+        return OK;
+      }
+
       case 'setBlockedSiteStatsEnabled': {
         // Turning it off deletes what was recorded, like the daemon.
         const enabled = (params as Params<'setBlockedSiteStatsEnabled'>).enabled;

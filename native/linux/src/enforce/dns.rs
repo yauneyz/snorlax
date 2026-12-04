@@ -164,7 +164,7 @@ fn dnsmasq_config(policy: &Policy) -> String {
         // generated shared-service exemptions back to the normal upstream servers, even when a
         // broader premade parent (for example amazon.com) is sinkholed above.
         let mut exemptions = std::collections::BTreeSet::new();
-        exemptions.extend(policy.allowed_domains.iter().filter_map(|domain| {
+        exemptions.extend(policy.allowed_domains.iter().filter(|d| talysman_common::policy_match::is_plain_domain(d)).filter_map(|domain| {
             let domain = domain
                 .trim()
                 .trim_start_matches("*.")

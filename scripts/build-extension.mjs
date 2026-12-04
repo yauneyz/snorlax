@@ -132,6 +132,7 @@ function bundledBackground(firefox = false) {
     concatModules([
       "heartbeat-timing.js",
       "site-catalog.js",
+      "domain-pattern.js",
       "site-engine.js",
       "rules.js",
       "content-extract.js",
@@ -153,7 +154,7 @@ function bundledSiteContent() {
     "(() => {\n" +
     "if (globalThis.__talysmanSiteContentLoaded) return;\n" +
     "globalThis.__talysmanSiteContentLoaded = true;\n\n" +
-    concatModules(["site-catalog.js", "site-engine.js", "site-content.js"]) +
+    concatModules(["site-catalog.js", "domain-pattern.js", "site-engine.js", "site-content.js"]) +
     "\n})();\n"
   );
 }

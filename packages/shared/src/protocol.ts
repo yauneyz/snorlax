@@ -150,6 +150,8 @@ export interface RequestMap {
    * without changing the policy contract.
    */
   setSmartFilteringEnabled: { params: { enabled: boolean }; result: Ok };
+  /** Let block/allow lists take `/…/` regex entries (authoring only). Never key-gated. */
+  setRegexDomainPatternsEnabled: { params: { enabled: boolean }; result: Ok };
   /** Opt in/out of blocked-site counts. Turning it off deletes them. Never key-gated. */
   setBlockedSiteStatsEnabled: { params: { enabled: boolean }; result: Ok };
   /**

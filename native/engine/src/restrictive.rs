@@ -8,7 +8,10 @@
 
 use crate::model::{BlockMode, OnOff, Pool, ProfileConfig, ScheduleRule};
 use crate::policy::Policy;
-use crate::policy_match::{host_matches, is_at_least_as_restrictive, is_host_blocked, same_app};
+use crate::policy_match::{
+    added_exempting_patterns, domain_base, host_matches, is_at_least_as_restrictive, is_host_blocked, is_plain_domain,
+    removed_patterns, same_app,
+};
 use crate::schedule::weekly_coverage;
 use crate::site_catalog;
 
@@ -17,14 +20,20 @@ fn policy_relaxations(prev: &Policy, next: &Policy) -> Vec<String> {
     if prev.universal_soft_block && !next.universal_soft_block {
         out.push("Turns off universal soft block".into());
     }
-    for pattern in &prev.blocked_domains {
-        let base = pattern.trim().trim_start_matches("*.").to_ascii_lowercase();
+    for pattern in removed_patterns(prev, next) {
+        out.push(format!("Unblocks {}", pattern.trim()));
+    }
+    for pattern in prev.blocked_domains.iter().filter(|p| is_plain_domain(p)) {
+        let base = domain_base(pattern);
         if is_host_blocked(prev, &base) && !is_host_blocked(next, &base) {
             out.push(format!("Unblocks {base}"));
         }
     }
-    for pattern in &next.allowed_domains {
-        let base = pattern.trim().trim_start_matches("*.").to_ascii_lowercase();
+    for pattern in added_exempting_patterns(prev, next) {
+        out.push(format!("Allows {}", pattern.trim()));
+    }
+    for pattern in next.allowed_domains.iter().filter(|p| is_plain_domain(p)) {
+        let base = domain_base(pattern);
         if is_host_blocked(prev, &base) && !is_host_blocked(next, &base) && !out.iter().any(|m| m.ends_with(&base)) {
             out.push(format!("Allows {base}"));
         }

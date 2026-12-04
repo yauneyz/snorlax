@@ -101,6 +101,11 @@ pub struct Settings {
     /// Custom text for that prompt; empty means the default "Are you sure?".
     #[serde(default)]
     pub confirm_message: String,
+    /// Authoring opt-in: block/allow list entries written as `/…/` are taken as regular
+    /// expressions. Enforcement honors a regex entry either way, so turning this off never
+    /// loosens anything. Never key-gated. Default off.
+    #[serde(default)]
+    pub regex_domain_patterns_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -117,6 +122,7 @@ impl Default for Settings {
             blocked_site_stats_enabled: false,
             confirm_when_off_enabled: false,
             confirm_message: String::new(),
+            regex_domain_patterns_enabled: false,
         }
     }
 }

@@ -47,9 +47,11 @@ pub struct CatalogSite {
     pub label: String,
     /// Registrable domains whose pages the site owns (subdomains included).
     pub hosts: Vec<String>,
-    /// Exact hostnames that serve the site's app; other subdomains classify as the fallback.
+    /// Exact hostnames that serve the site's app.
     #[serde(default)]
     pub app_hosts: Vec<String>,
+    #[serde(default)]
+    pub non_app_host_feature: Option<String>,
     /// Asset/CDN domains the site's pages need.
     pub network_domains: Vec<String>,
     pub features: Vec<CatalogFeature>,
@@ -204,11 +206,16 @@ impl CatalogSite {
 
     /// Route classification. Mirrors `classifyUrl` in apps/extension/src/site-engine.js: the
     /// lowercased path with trailing slashes trimmed, first matching route wins, hosts that aren't
-    /// app hosts and unmatched URLs fall back to `fallback_feature`.
+    /// app hosts use `non_app_host_feature` when set. Otherwise, they and unmatched URLs
+    /// use `fallback_feature`.
     pub fn classify(&'static self, url: &ParsedUrl) -> Classification {
-        let fallback = Classification { site: &self.id, feature: self.fallback_feature.clone(), route: -1 };
-        if !self.app_hosts.iter().any(|h| *h == url.host) {
-            return fallback;
+        let app_host = self.app_hosts.iter().any(|h| *h == url.host);
+        if !app_host {
+            return Classification {
+                site: &self.id,
+                feature: self.non_app_host_feature.as_ref().unwrap_or(&self.fallback_feature).clone(),
+                route: -1,
+            };
         }
         let lowered = url.path.to_lowercase();
         let trimmed = lowered.trim_end_matches('/');
@@ -233,7 +240,7 @@ impl CatalogSite {
             }
             return Classification { site: &self.id, feature: route.feature.clone(), route: index as i32 };
         }
-        fallback
+        Classification { site: &self.id, feature: self.fallback_feature.clone(), route: -1 }
     }
 
     /// The action for every feature: the user's overrides over catalog defaults, with locked

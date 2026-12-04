@@ -19,6 +19,7 @@
 // specific site.
 
 import { SITE_CATALOG } from './site-catalog.js';
+import { hostMatchesAnyEntry } from './domain-pattern.js';
 
 /**
  * @typedef {'allow'|'judge'|'block'} RuleAction
@@ -99,8 +100,10 @@ export function classifyUrl(value) {
   const host = url.hostname.toLowerCase();
   const site = siteForHostname(host);
   if (!site) return null;
-  const fallback = { site: site.id, feature: site.fallbackFeature, route: -1, judge: null };
-  if (!site.appHosts.includes(host)) return fallback;
+  const appHost = site.appHosts.includes(host);
+  const fallbackFeature = appHost ? site.fallbackFeature : site.nonAppHostFeature ?? site.fallbackFeature;
+  const fallback = { site: site.id, feature: fallbackFeature, route: -1, judge: null };
+  if (!appHost) return fallback;
   const path = url.pathname.toLowerCase().replace(/\/+$/, '') || '/';
   const query = rawQuery(url.search);
   for (let index = 0; index < site.routes.length; index += 1) {
@@ -166,19 +169,9 @@ export function siteDecision(state, url) {
   return decision;
 }
 
-function normalizeListDomain(domain) {
-  let host = String(domain || '').trim().toLowerCase();
-  if (host.startsWith('*.')) host = host.slice(2);
-  if (host.endsWith('.')) host = host.slice(0, -1);
-  return host;
-}
-
+/** Domains, `*` globs, and `/…/` regexes alike (see domain-pattern.js). */
 function hostnameInList(hostname, domains) {
-  const host = String(hostname || '').toLowerCase();
-  return (domains || []).some((domain) => {
-    const normalized = normalizeListDomain(domain);
-    return normalized !== '' && hostMatches(host, normalized);
-  });
+  return hostMatchesAnyEntry(hostname, domains);
 }
 
 /**
