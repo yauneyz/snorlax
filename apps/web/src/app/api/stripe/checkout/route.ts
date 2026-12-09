@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/require-user";
 import { captureException } from "@/lib/sentry";
 import { createCheckoutSession } from "@/lib/stripe/checkout";
+import { getSubscriptionDetailForUser } from "@/lib/stripe/subscription";
 import { checkoutSchema } from "@/lib/zod/checkout";
 import { track } from "@/server/analytics/track";
 import { AlreadyLifetimePurchaseError } from "@talysman/billing-server";
@@ -14,6 +15,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid body", issues: parsed.error.issues }, { status: 400 });
   }
   try {
+    // The pricing page is static and no longer knows who is looking at it, so a current Pro
+    // subscriber can click a recurring plan. Refuse here rather than open a second subscription.
+    if (parsed.data.price !== "lifetime") {
+      const detail = await getSubscriptionDetailForUser(user.id);
+      if (detail?.plan === "pro") {
+        return NextResponse.json(
+          { error: "You're already on Pro. Manage billing from your account page." },
+          { status: 409 },
+        );
+      }
+    }
     void track({
       event: "checkout_started",
       source: "server",

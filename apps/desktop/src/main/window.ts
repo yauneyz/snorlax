@@ -17,7 +17,7 @@ import { config } from './config.js';
 import { logger } from './logging.js';
 import { flushEvents, recordAppOpen, track } from './analytics.js';
 import { completeOAuth, reportAuthFlowError } from './auth/supabase.js';
-import { applyPlanLimitsNow, broadcastAppEvent } from './ipc/handlers.js';
+import { applyPlanLimitsNow, broadcastAppEvent, watchForPurchase } from './ipc/handlers.js';
 import { parseDeepLink } from './deepLink.js';
 
 let mainWindow: BrowserWindow | null = null;
@@ -168,6 +168,8 @@ export async function handleDeepLink(url: string): Promise<void> {
     } else if (parsed.path === DESKTOP_BILLING_SUCCESS_PATH) {
       await applyPlanLimitsNow();
       broadcastAppEvent('entitlementChanged');
+      // The webhook may not have landed yet; keep checking until it has.
+      watchForPurchase();
     } else if (parsed.path === 'override') {
       // "Other options" on the extension's blocked page: the key-gated overrides live here.
       showMainWindow();

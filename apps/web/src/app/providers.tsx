@@ -8,6 +8,7 @@ import { PostHogProvider } from "posthog-js/react";
 import { config } from "@/lib/config";
 import { captureException } from "@/lib/sentry";
 import { recoveryRedirectForAuthEvent } from "@/lib/auth/recovery";
+import { classifyPath } from "@/lib/auth/route-classification";
 import { supabaseBrowser } from "@/lib/supabase/browser";
 import { trackEvent } from "@/lib/analytics/posthog-client";
 
@@ -50,6 +51,21 @@ function AnalyticsPageview({ posthogReady }: { posthogReady: boolean }) {
   return null;
 }
 
+/**
+ * Marketing pages never touch Supabase; the portal starts at /login or /account. The one
+ * exception is an auth redirect that Supabase sent to the Site URL root (`?code=` etc.), which
+ * still needs the client to exchange it.
+ */
+function useNeedsSupabase(): boolean {
+  const pathname = usePathname();
+  const [authParams, setAuthParams] = useState(false);
+  useEffect(() => {
+    const search = new URLSearchParams(window.location.search);
+    setAuthParams(search.has("code") || search.has("error_description"));
+  }, [pathname]);
+  return classifyPath(pathname) !== "marketing" || authParams;
+}
+
 function SupabaseAuthSync() {
   useEffect(() => {
     const client = supabaseBrowser();
@@ -83,6 +99,7 @@ function SupabaseAuthSync() {
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(makeQueryClient);
   const [posthogReady, setPosthogReady] = useState(false);
+  const needsSupabase = useNeedsSupabase();
 
   useEffect(() => {
     if (!config.posthog.key) return;
@@ -102,7 +119,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   const tree = (
     <QueryClientProvider client={queryClient}>
-      <SupabaseAuthSync />
+      {needsSupabase ? <SupabaseAuthSync /> : null}
       <AnalyticsPageview posthogReady={posthogReady} />
       {children}
       {config.app.environment === "development" ? <ReactQueryDevtools /> : null}

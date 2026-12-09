@@ -74,16 +74,29 @@ export function openBillingPortal(): Promise<BillingResult> {
   return postForUrl('/api/desktop/portal');
 }
 
-/** Current subscription snapshot for the Account page (display only, never cached). */
+/** Same reasoning as the entitlement cache: anything that changes billing invalidates this
+ * (via applyPlanLimitsNow), so otherwise a day-old snapshot is fine for display. */
+const SUBSCRIPTION_DETAIL_CACHE_MS = 24 * 60 * 60_000;
+let cachedDetail: { value: SubscriptionDetail; at: number } | undefined;
+
+export function invalidateSubscriptionDetailCache(): void {
+  cachedDetail = undefined;
+}
+
+/** Current subscription snapshot for the Account page (display only). */
 export async function fetchSubscriptionDetail(): Promise<{
   ok: boolean;
   detail?: SubscriptionDetail;
   message?: string;
 }> {
+  if (cachedDetail && Date.now() - cachedDetail.at < SUBSCRIPTION_DETAIL_CACHE_MS) {
+    return { ok: true, detail: cachedDetail.value };
+  }
   const res = await callDesktopApi('/api/desktop/subscription', 'GET');
   if (!res.ok) return res;
   const parsed = subscriptionDetailSchema.safeParse(res.data);
   if (!parsed.success) return { ok: false, message: 'Unexpected subscription response.' };
+  cachedDetail = { value: parsed.data, at: Date.now() };
   return { ok: true, detail: parsed.data };
 }
 

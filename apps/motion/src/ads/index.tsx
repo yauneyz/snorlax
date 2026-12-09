@@ -20,6 +20,12 @@ import { V12, V12_SECONDS } from './v12';
 import { V13, V13_SECONDS } from './v13';
 import { V14, V14_SECONDS } from './v14';
 import { V15, V15_SECONDS } from './v15';
+import { V16, V16_SECONDS } from './v16';
+import { V17, V17_SECONDS } from './v17';
+import { V18, V18_SECONDS } from './v18';
+import { V19, V19_SECONDS } from './v19';
+import { V20, V20_SECONDS } from './v20';
+import { THUMB_DEFAULTS, Thumbnail } from './thumbnail';
 
 const ADS: { id: string; component: React.FC; seconds: number }[] = [
   { id: 'ad-01-bathroom-key', component: V01, seconds: V01_SECONDS },
@@ -37,6 +43,11 @@ const ADS: { id: string; component: React.FC; seconds: number }[] = [
   { id: 'ad-13-grwm-roommate-has-my-key', component: V13, seconds: V13_SECONDS },
   { id: 'ad-14-girl-math', component: V14, seconds: V14_SECONDS },
   { id: 'ad-15-my-5-to-9', component: V15, seconds: V15_SECONDS },
+  { id: 'ad-16-the-reddit-ritual', component: V16, seconds: V16_SECONDS },
+  { id: 'ad-17-my-ex-could-lock-in', component: V17, seconds: V17_SECONDS },
+  { id: 'ad-18-snacks-like-a-housewife', component: V18, seconds: V18_SECONDS },
+  { id: 'ad-19-he-ruined-other-men', component: V19, seconds: V19_SECONDS },
+  { id: 'ad-20-work-on-your-attention-spans', component: V20, seconds: V20_SECONDS },
 ];
 
 export function AdCompositions() {
@@ -45,6 +56,8 @@ export function AdCompositions() {
       {ADS.map((ad) => (
         <Composition key={ad.id} id={ad.id} component={ad.component} durationInFrames={Math.round(ad.seconds * AD_FPS)} fps={AD_FPS} width={AD_W} height={AD_H} />
       ))}
+      {/* covers: rendered as stills with props from each spec's `thumbnail:` (make.py <id> thumbnail) */}
+      <Composition id="ad-thumbnail" component={Thumbnail} durationInFrames={1} fps={AD_FPS} width={AD_W} height={AD_H} defaultProps={THUMB_DEFAULTS} />
     </>
   );
 }

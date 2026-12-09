@@ -236,7 +236,7 @@ describe("track", () => {
   it("fans out web events to PostHog but not desktop ones", async () => {
     mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
 
-    await track({ event: "page_viewed", source: "web", anonId: "a1", props: { path: "/" } });
+    await track({ event: "pricing_page_viewed", source: "web", anonId: "a1", props: { surface: "web" } });
     expect(mocks.posthogCapture).toHaveBeenCalledOnce();
 
     mocks.posthogCapture.mockClear();
@@ -244,12 +244,20 @@ describe("track", () => {
     expect(mocks.posthogCapture).not.toHaveBeenCalled();
   });
 
+  it("leaves page_viewed to posthog-js instead of paying a server flush per page view", async () => {
+    mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
+    await track({ event: "page_viewed", source: "web", anonId: "a1", props: { path: "/" } });
+    expect(mocks.insert).toHaveBeenCalledOnce();
+    expect(mocks.posthogCapture).not.toHaveBeenCalled();
+    expect(mocks.posthogFlush).not.toHaveBeenCalled();
+  });
+
   it("flushes the PostHog client so a serverless freeze can't drop the buffered event", async () => {
     // posthog-node batches capture() calls and only sends them at a size/time threshold. A
     // Vercel function is frozen right after it returns, so without an awaited flush() here a
     // captured event can sit in the client's in-memory queue and never actually be sent.
     mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
-    await track({ event: "page_viewed", source: "web", anonId: "a1" });
+    await track({ event: "pricing_page_viewed", source: "web", anonId: "a1" });
     expect(mocks.posthogFlush).toHaveBeenCalledOnce();
   });
 
@@ -259,7 +267,7 @@ describe("track", () => {
         throw new Error("posthog exploded");
       },
     });
-    await expect(track({ event: "page_viewed", source: "web", anonId: "a1" })).resolves.toBeUndefined();
+    await expect(track({ event: "pricing_page_viewed", source: "web", anonId: "a1" })).resolves.toBeUndefined();
     expect(mocks.insert).toHaveBeenCalledOnce();
     expect(mocks.captureException).not.toHaveBeenCalled();
   });

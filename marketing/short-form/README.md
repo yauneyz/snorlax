@@ -15,6 +15,7 @@ marketing/short-form/
     spec.yaml               ← every prompt / seed / line for that video (the source of truth)
     README.md               ← reference video, structure, shot list, how to tweak + post copy
     NN-slug.mp4             ← the final 1080×1920 upload file
+    NN-slug-thumbnail.jpg   ← the YouTube Shorts thumbnail / TikTok cover (`make.py NN thumbnail`)
 apps/motion/src/ads/        ← the edits (Remotion): screens.tsx, kit.tsx, vNN.tsx
 ~/Games/VideoAI/projects/talysman-shorts/   ← generated media (not in git)
 ```
@@ -40,13 +41,15 @@ pipeline/py pipeline/make.py 03 render  # just re-render the edit
 | `tts` | voiceover lines, cloned from the hero voice (or a preset speaker) | Qwen3-TTS |
 | `publish` | conform clips to 1080×1920, copy audio, word timings for captions | ffmpeg, WhisperX |
 | `render` | render the edit, normalise to −14 LUFS → `videos/<id>/<id>.mp4` | Remotion, ffmpeg |
+| `thumbnail` | the cover still from the spec's `thumbnail:` → `videos/<id>/<id>-thumbnail.jpg` | Remotion (`ad-thumbnail`), ffmpeg |
 
 Every generated file has a `<file>.spec.json` sidecar recording the exact settings and input
 hashes that made it. A stage skips anything whose sidecar still matches, so **editing one
 prompt or seed in a spec regenerates only that item and what depends on it.** `--force` ignores
 the sidecars. Run several videos' GPU stages back to back with `pipeline/queue.sh 01 02 03`.
 
-Other stages: `music` (ACE-Step instrumental bed from the spec's `music:`; needs the ace-step
+Other stages: `ambience` (procedural forest bed + bird calls from `ambience: {seconds, seed}`,
+`pipeline/ambience.py`). `music` (ACE-Step instrumental bed from the spec's `music:`; needs the ace-step
 service — `systemctl --user start ace-step`, which stops ComfyUI). TTS can run on the CPU while
 ComfyUI owns the GPU: `TTS_DEVICE=cpu pipeline/py pipeline/make.py 04 tts`.
 `pipeline/py pipeline/docs.py` regenerates every `PROMPTS.md` from the specs.
@@ -75,7 +78,14 @@ clips:
 tts:
   <id>: {voice: hero_voice, text}                  # clone of a refs.yaml voice
   <id>: {speaker: aiden, instruct, text}           # Qwen3-TTS preset speaker
-music: {seconds, bpm, seed, prompt}
+music: {seconds, bpm, seed, prompt}               # or a map of named cues → <name>.wav
+footage_dir: homemade/<name>/footage              # real footage instead of generated clips:
+clips: {<id>: {footage: PXL_….mp4, trim: [start, end]}}   # trimmed + conformed by publish
+thumbnail:                                        # the cover (props of apps/motion/src/ads/thumbnail.tsx)
+  clip: <published clip id>, at: 5.3              # seconds into that clip — pick a face looking into the lens
+  zoom: 1.3, origin: [0.5, 0.15]                  # optional punch-in
+  style: doc | box                                # serif documentary title, or TikTok white pills
+  kicker: …, title: …, sub: …, y: 0.6             # text block centre as a fraction of the height
 audio_files: {music.wav: music.wav}               # files from <work>/<id>/audio/ for the edit
 ```
 
@@ -92,6 +102,17 @@ block pages, a doc editor, a fictional video grid, Reddit with a fictional feed)
    (compositions `ad-NN-…`), then `make.py <id> render`.
 4. Review a clip quickly: `pipeline/review.sh clip.mp4` (contact sheet) and
    `pipeline/asr.sh clip.mp4` (what was actually said, with timestamps).
+
+Every video gets a thumbnail: add a `thumbnail:` block to the spec and run
+`make.py <id> thumbnail` after `publish` (it's the last stage, so a full `make.py <id>` makes it
+too). Rules for a good one:
+- **One readable idea, 3–5 words big** (the species name, the hook). Don't repeat the post title.
+- **A face looking into the lens** or the single most absurd moment. Find the exact frame with a
+  0.1 s strip (`ffmpeg -ss … -vf fps=10,tile=10x1`): motion blur kills a glance two frames later.
+- **Text in the middle of the frame (y ≈ 12–62 %), never over the face.** Feeds crop the edges and
+  the bottom is covered by the platform UI. Look at the jpg before you upload it.
+- **No real people's photos or film stills** from screen recordings, and no small UI text as the message.
+- Upload it as the Shorts thumbnail (YouTube app → edit → thumbnail) and as the TikTok cover image.
 
 To make a **new** video in an existing format (e.g. "Where I put my USB key" episode 4), copy
 the closest video folder, edit `spec.yaml` (new `id`, `composition`, prompts, seeds), copy its
@@ -233,8 +254,8 @@ Shorts and TikTok (Reels can reuse the TikTok caption). The common rules they fo
   - YouTube → "Altered or synthetic content: **Yes**" (realistic AI people/scenes).
   - TikTok → **AI-generated content** toggle on; **Content disclosure → Your brand** on (you're
     promoting your own product).
-- **Cover:** pick the frame named in the kit (TikTok also takes cover text; Shorts picks a frame
-  in the mobile app). **Pinned comment:** every kit has one that invites replies — the replies
+- **Cover:** upload `<id>-thumbnail.jpg` (made by the `thumbnail` stage) as the Shorts thumbnail
+  and the TikTok cover. For older videos that don't have one, pick the frame named in the kit. **Pinned comment:** every kit has one that invites replies — the replies
   feed video 10's comment-reply format and the "Where I put my USB key" series.
 - Don't reuse the same title/description across uploads; post each video natively to each
   platform (no cross-platform watermarks).

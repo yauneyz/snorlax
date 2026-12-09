@@ -10,7 +10,13 @@ Stages (default: all, in this order):
   comp     composite screens into clips that declare `screen:`
   tts      Qwen3-TTS lines (cloned hero voice or a preset speaker)
   publish  conform clips to 1080x1920 + copy audio/words into apps/motion/public/ads/<id>/
+  (music, ambience: ACE-Step cues and the procedural nature bed, when the spec has them)
   render   Remotion render of the ad composition → videos/<id>/<id>.mp4
+  thumbnail  the cover still from the spec's `thumbnail:` → videos/<id>/<id>-thumbnail.jpg
+
+Clips can also be real footage instead of generated video: `{footage: <file>, trim: [start, end]}`
+(the file relative to the spec's `footage_dir`, itself relative to marketing/short-form). The
+generate stages skip them; `publish` trims and conforms them like any other clip.
 
 Every generated file gets a `<file>.spec.json` sidecar with the exact settings and input hashes
 that made it; a stage skips an item whose sidecar still matches, so editing one prompt in a spec
@@ -124,7 +130,7 @@ def clip_out(v, cid) -> Path:
 
 def stage_clips(v, only, force):
     for cid, c in (v.get("clips") or {}).items():
-        if only and cid not in only:
+        if (only and cid not in only) or c.get("footage"):
             continue
         out = clip_out(v, cid)
         mode = c.get("mode", "i2v")
@@ -235,13 +241,21 @@ def stage_tts(v, only, force):
 
 def stage_music(v, only, force):
     """ACE-Step 1.5 instrumental beds. Needs the ace-step service (it stops ComfyUI):
-    systemctl --user start ace-step   …   systemctl --user start comfyui"""
-    import time
-    import urllib.request
+    systemctl --user start ace-step   …   systemctl --user start comfyui
+    `music:` is one cue (→ music.wav) or a map of named cues (→ <name>.wav)."""
     m = v.get("music")
     if not m:
         return
-    out = v["work"] / "audio" / "music.wav"
+    cues = {"music": m} if "prompt" in m else m
+    for name, cue in cues.items():
+        if not only or name in only:
+            music_cue(v, name, cue, force)
+
+
+def music_cue(v, name, m, force):
+    import time
+    import urllib.request
+    out = v["work"] / "audio" / f"{name}.wav"
     spec = {k: m.get(k) for k in ("prompt", "seconds", "bpm", "seed")}
     if fresh(out, spec, force):
         return
@@ -252,7 +266,7 @@ def stage_music(v, only, force):
         with urllib.request.urlopen(req) as r:
             return json.load(r)["data"]
 
-    print(f"[music] {v['id']}", file=sys.stderr)
+    print(f"[music] {v['id']}/{name}", file=sys.stderr)
     tid = post("/release_task", {"prompt": m["prompt"], "lyrics": "[Instrumental]", "audio_duration": m["seconds"], "bpm": m.get("bpm"),
                                  "use_random_seed": False, "seed": m["seed"], "audio_format": "wav", "thinking": False, "inference_steps": 8})["task_id"]
     while True:
@@ -271,6 +285,20 @@ def stage_music(v, only, force):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(tmp), "-t", str(m["seconds"]), "-af",
                     f"afade=t=out:st={m['seconds'] - 1.2}:d=1.2", "-ar", "48000", "-ac", "2", str(out)], check=True)
     tmp.unlink()
+    mark(out, spec)
+
+
+def stage_ambience(v, only, force):
+    """Procedural jungle ambience + a lone bird call (`ambience: {seconds, seed}`) → ambience.wav, bird.wav."""
+    a = v.get("ambience")
+    if not a:
+        return
+    out = v["work"] / "audio" / "ambience.wav"
+    spec = {"seconds": a["seconds"], "seed": a["seed"], "script": sha(HERE / "ambience.py")}
+    if fresh(out, spec, force):
+        return
+    print(f"[ambience] {v['id']}", file=sys.stderr)
+    subprocess.run([str(HERE / "py"), str(HERE / "ambience.py"), str(out.parent), "--seconds", str(a["seconds"]), "--seed", str(a["seed"])], check=True)
     mark(out, spec)
 
 
@@ -295,18 +323,24 @@ def stage_publish(v, only, force):
     for cid, c in (v.get("clips") or {}).items():
         if only and cid not in only:
             continue
-        src = comp_out(v, cid) if c.get("screen") else clip_out(v, cid)
+        if c.get("footage"):
+            src = SF / v.get("footage_dir", "") / c["footage"]
+            cut = ["-ss", str(c["trim"][0]), "-to", str(c["trim"][1])] if c.get("trim") else []
+        else:
+            src = comp_out(v, cid) if c.get("screen") else clip_out(v, cid)
+            cut = []
         if not src.exists():
             print(f"  (skip {cid}: not generated yet)", file=sys.stderr)
             continue
         out = pub / f"{cid}.mp4"
-        spec = {"src": sha(src), "size": c.get("publish_size", [FINAL_W, FINAL_H])}
+        spec = {"src": sha(src) if not c.get("footage") else f"{src.name}:{src.stat().st_size}", "size": c.get("publish_size", [FINAL_W, FINAL_H]), "trim": c.get("trim")}
         if not fresh(out, spec, force):
             # Conform: lanczos cover-scale to the target (1080x1920, or `publish_size`, e.g. a split-screen
-            # half), centre crop, light sharpen.
+            # half), centre crop, light sharpen. Phone footage (variable frame rate) is resampled to 30 fps.
             tw, th = c.get("publish_size", [FINAL_W, FINAL_H])
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), "-vf",
-                            f"scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,crop={tw}:{th},unsharp=5:5:0.45:5:5:0", "-c:v", "libx264", "-crf", "14", "-preset", "slow",
+            print(f"[publish] {v['id']}/{cid}", file=sys.stderr)
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *cut, "-i", str(src), "-vf",
+                            f"scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,crop={tw}:{th},unsharp=5:5:0.45:5:5:0,fps=30", "-c:v", "libx264", "-crf", "14", "-preset", "slow",
                             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", str(out)], check=True)
             mark(out, spec)
         if c.get("captions"):
@@ -338,6 +372,24 @@ def stage_publish(v, only, force):
     for name, src in (v.get("audio_files") or {}).items():
         if (v["work"] / "audio" / src).exists():
             shutil.copy(v["work"] / "audio" / src, pub / name)
+
+
+def stage_thumbnail(v, only, force):
+    """The Shorts/TikTok cover: `thumbnail: {clip, at, title, …}` (props of apps/motion/src/ads/thumbnail.tsx)
+    rendered as a still from a published clip → videos/<id>/<id>-thumbnail.jpg (1080×1920, under YouTube's 2 MB)."""
+    t = v.get("thumbnail")
+    if not t:
+        print(f"  (no thumbnail: in {v['id']}/spec.yaml)", file=sys.stderr)
+        return
+    props = {"ad": v["id"], **t}
+    png = v["work"] / "thumbnail.png"
+    pj = v["work"] / "thumbnail.props.json"
+    pj.write_text(json.dumps(props))
+    print(f"[thumbnail] {v['id']}", file=sys.stderr)
+    subprocess.run(["pnpm", "exec", "remotion", "still", "src/index.ts", "ad-thumbnail", str(png), f"--props={pj}", "--frame=0", "--log=error"], cwd=MOTION, check=True)
+    out = v["dir"] / f"{v['id']}-thumbnail.jpg"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(png), "-q:v", "2", str(out)], check=True)
+    print(f"  → {out}", file=sys.stderr)
 
 
 def stage_render(v, only, force):
@@ -378,7 +430,7 @@ def loudnorm(src: Path, dst: Path, target: float = -14.0) -> None:
 
 
 STAGES = {"refs": stage_refs, "stills": stage_stills, "screens": stage_screens, "clips": stage_clips, "comp": stage_comp,
-          "tts": stage_tts, "music": stage_music, "publish": stage_publish, "render": stage_render}
+          "tts": stage_tts, "music": stage_music, "ambience": stage_ambience, "publish": stage_publish, "render": stage_render, "thumbnail": stage_thumbnail}
 
 
 def load_video(arg: str) -> dict:

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { sendGAEvent } from "@next/third-parties/google";
+import { useDownloadFrom } from "@/components/marketing/useDownloadFrom";
 import { LINUX_FORMATS, startHref, type DownloadTarget } from "@/lib/downloads";
 
 type PlatformKey = "win" | "mac" | "linux";
@@ -36,14 +37,9 @@ function detect(userAgent: string): Detected | null {
  * The glyphs arrive pre-rendered from the server page rather than being imported here, so the
  * Font Awesome icon data stays out of the client bundle.
  */
-export function DetectedPlatform({
-  icons,
-  from,
-}: {
-  icons: Record<PlatformKey, React.ReactNode>;
-  /** The search page whose CTA led here, carried on to the post-download page. */
-  from: string | null;
-}) {
+export function DetectedPlatform({ icons }: { icons: Record<PlatformKey, React.ReactNode> }) {
+  // The search page whose CTA led here, carried on to the post-download page.
+  const from = useDownloadFrom();
   const [detected, setDetected] = useState<Detected | null>(null);
 
   useEffect(() => {

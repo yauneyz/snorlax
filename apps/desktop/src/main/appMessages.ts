@@ -20,7 +20,9 @@ import { logger } from './logging.js';
 import { showMainWindow } from './window.js';
 
 const FETCH_TIMEOUT_MS = 5_000;
-const POLL_INTERVAL_MS = 15 * 60_000;
+/** Messages are announcements, not alerts: every 4 hours (plus each launch) is plenty, and it is
+ * a per-install request rate that scales with the user base. */
+const POLL_INTERVAL_MS = 4 * 60 * 60_000;
 /** Ids already announced with an OS notification, so a poll doesn't re-announce them. */
 const SEEN_FILE = 'app-messages-seen.json';
 

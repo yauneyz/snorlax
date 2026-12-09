@@ -14,9 +14,10 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  writeFileSync,
 } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -108,6 +109,63 @@ function run(cmd, cmdArgs, cwd = root, env = process.env) {
   });
 }
 
+function onPath(tool, env) {
+  return (env.PATH ?? "")
+    .split(delimiter)
+    .some((dir) => dir && existsSync(resolve(dir, tool)));
+}
+
+function nixOutPath(installable) {
+  return execFileSync(
+    "nix",
+    ["build", "--no-link", "--print-out-paths", installable],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  )
+    .trim()
+    .split("\n")[0];
+}
+
+/**
+ * cargo-xwin drives clang-cl / lld-link / llvm-lib for any C in the dependency tree (ring, via
+ * native/common's rustls-backed ureq). A host with a normal LLVM install already has them. On
+ * NixOS they're not installed globally, and nixpkgs' unwrapped clang-cl can't find its own
+ * builtin headers (stdalign.h lives in the separate `lib` output), so fetch LLVM from nixpkgs
+ * and put a clang-cl shim that passes -resource-dir first on PATH.
+ */
+function windowsCrossLlvmEnv(env, crate) {
+  if (["clang-cl", "lld-link", "llvm-lib"].every((tool) => onPath(tool, env))) return env;
+  if (!onPath("nix", env)) {
+    console.error(
+      "Cross-building Windows needs clang-cl, lld-link and llvm-lib on PATH (install LLVM).",
+    );
+    process.exit(1);
+  }
+  const llvmPackages = "nixpkgs#llvmPackages_20";
+  console.log(`Fetching LLVM toolchain from ${llvmPackages} for cargo-xwin`);
+  const clang = nixOutPath(`${llvmPackages}.clang-unwrapped`);
+  const clangLib = nixOutPath(`${llvmPackages}.clang-unwrapped.lib`);
+  const lld = nixOutPath(`${llvmPackages}.lld`);
+  const llvm = nixOutPath(`${llvmPackages}.llvm`);
+  const resourceDir = readdirSync(resolve(clangLib, "lib/clang"))
+    .map((version) => resolve(clangLib, "lib/clang", version))
+    .find((dir) => existsSync(resolve(dir, "include/stdalign.h")));
+  if (!resourceDir) {
+    console.error(`No clang resource dir with builtin headers under ${clangLib}/lib/clang`);
+    process.exit(1);
+  }
+  const shimDir = resolve(crate, "target/xwin-llvm-bin");
+  mkdirSync(shimDir, { recursive: true });
+  writeFileSync(
+    resolve(shimDir, "clang-cl"),
+    `#!/bin/sh\nexec "${clang}/bin/clang-cl" -resource-dir "${resourceDir}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  return {
+    ...env,
+    PATH: [shimDir, resolve(lld, "bin"), resolve(llvm, "bin"), env.PATH].join(delimiter),
+  };
+}
+
 function assertExists(path, label) {
   if (!existsSync(path)) {
     console.error(`Expected ${label} missing: ${path}`);
@@ -149,7 +207,7 @@ if (crossWindowsFromLinux) {
     "cargo",
     ["xwin", "build", "--release", "--target", WINDOWS_CROSS_TARGET],
     crate,
-    cfg.cargoEnv(crate),
+    windowsCrossLlvmEnv(cfg.cargoEnv(crate), crate),
   );
 } else if (target === "mac") {
   for (const triple of MAC_UNIVERSAL_TARGETS) {

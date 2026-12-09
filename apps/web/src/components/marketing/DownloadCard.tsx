@@ -2,25 +2,36 @@
 
 import { sendGAEvent } from "@next/third-parties/google";
 import { PlatformIcon, type Platform } from "@/components/marketing/PlatformIcon";
-import { LINUX_FORMATS, startHref, type LinuxFormat } from "@/lib/downloads";
+import { useDownloadFrom } from "@/components/marketing/useDownloadFrom";
+import {
+  LINUX_FORMATS,
+  startHref,
+  type DownloadTarget as InstallerTarget,
+  type LinuxFormat,
+} from "@/lib/downloads";
 
 type DownloadTarget = {
   platform: Platform;
   name: string;
   note: string;
-  href: string;
   external?: boolean;
-};
+} & (
+  | { href: string; installer?: never }
+  /** Desktop installers: the post-download page, carrying `?from=` along. */
+  | { installer: InstallerTarget; href?: never }
+);
 
 /**
  * Desktop cards lead to the post-download page and extension cards to store URLs, so GA never
  * sees the eventual installer navigation — fire the event on click instead.
  */
 export function DownloadCard({ target }: { target: DownloadTarget }) {
+  const from = useDownloadFrom();
+  const href = target.installer ? startHref(target.installer, from) : target.href;
   return (
     <a
       className="download-card"
-      href={target.href}
+      href={href}
       {...(target.external ? { target: "_blank", rel: "noreferrer" } : {})}
       onClick={() => sendGAEvent("event", "download", { platform: target.platform })}
     >
@@ -40,7 +51,8 @@ export function DownloadCard({ target }: { target: DownloadTarget }) {
  * Linux ships three package formats, so its card is a panel of links rather than one whole-card
  * link (links can't nest).
  */
-export function LinuxDownloadCard({ from }: { from: string | null }) {
+export function LinuxDownloadCard() {
+  const from = useDownloadFrom();
   return (
     <div className="download-card download-card--multi">
       <span className="download-card__icon">

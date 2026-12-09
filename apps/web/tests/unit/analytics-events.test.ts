@@ -85,7 +85,9 @@ describe("isPosthogFanoutEvent", () => {
   it("sends web events to PostHog but keeps desktop and server events in Supabase only", () => {
     // §3: rollups are not events and per-event pricing punishes usage data, so tier 2 and
     // desktop signals stay in the system of record.
-    expect(isPosthogFanoutEvent("web", "page_viewed")).toBe(true);
+    expect(isPosthogFanoutEvent("web", "pricing_page_viewed")).toBe(true);
+    // posthog-js captures $pageview in the browser; the server copy was a duplicate.
+    expect(isPosthogFanoutEvent("web", "page_viewed")).toBe(false);
     expect(isPosthogFanoutEvent("desktop", "app_installed")).toBe(false);
     expect(isPosthogFanoutEvent("server", "trial_started")).toBe(false);
   });

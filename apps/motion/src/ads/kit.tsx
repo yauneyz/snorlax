@@ -30,6 +30,24 @@ export function useAdFont() {
   }, [handle]);
 }
 
+/** EB Garamond (OFL, pipeline/fonts) for documentary-style titles and subtitles. */
+export const SERIF = '"EB Garamond", Georgia, serif';
+let serifLoaded = false;
+export function useSerif() {
+  const [handle] = useState(() => (serifLoaded ? null : delayRender('EB Garamond')));
+  useEffect(() => {
+    if (!handle) return;
+    Promise.all([
+      new FontFace('EB Garamond', `url(${staticFile('ads/fonts/EBGaramond.ttf')})`, { weight: '400 800' }).load(),
+      new FontFace('EB Garamond', `url(${staticFile('ads/fonts/EBGaramond-Italic.ttf')})`, { weight: '400 800', style: 'italic' }).load(),
+    ]).then((faces) => {
+      faces.forEach((x) => document.fonts.add(x));
+      serifLoaded = true;
+      continueRender(handle);
+    });
+  }, [handle]);
+}
+
 export function Ad({ children }: { children: React.ReactNode }) {
   useAdFont();
   return <AbsoluteFill style={{ background: '#000', fontFamily: TIKTOK }}>{children}</AbsoluteFill>;
