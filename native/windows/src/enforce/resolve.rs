@@ -68,40 +68,31 @@ pub fn resolve_and_ingest(shared: &EnforceShared) {
     if pairs.is_empty() {
         return;
     }
-    let mut blocked = HashSet::new();
-    let mut allowed = HashSet::new();
-    for (host, ip) in pairs {
-        match shared.classify_resolved(&host) {
-            ResolvedClass::Blocked => {
-                blocked.insert(ip);
-            }
-            ResolvedClass::Allowed => {
-                allowed.insert(ip);
-            }
-            ResolvedClass::Ignore => {}
-        }
-    }
+    let (blocked, allowed) = classify_pairs(shared, &pairs);
     shared.set_blocked_ips(blocked);
     shared.set_allowed_ips(allowed);
+    save_resolver_cache(&pairs);
 }
+
+include!("../../../common/src/platform_resolver_cache.rs");
 
 /// Background resolver ticker: an initial pass, then every `RESOLVE_INTERVAL`, until shutdown.
 /// Runs on its own OS thread (the UDP client is blocking), mirroring the divert engines.
 pub fn run_resolver(shared: Arc<EnforceShared>, shutdown: tokio::sync::watch::Receiver<bool>) {
-    resolve_and_ingest(&shared);
-    let mut observed = shared.resolver_generation();
     while !*shutdown.borrow() {
+        // Capture before DNS work so a policy edit during a slow lookup wakes the
+        // next pass immediately instead of being mistaken for an applied change.
+        let observed = shared.resolver_generation();
+        resolve_and_ingest(&shared);
+        if *shutdown.borrow() {
+            break;
+        }
         let wait = if shared.is_active() {
             RESOLVE_INTERVAL
         } else {
             UNFOCUSED_WAIT
         };
         let _ = shared.wait_for_resolver_change(observed, wait);
-        if *shutdown.borrow() {
-            break;
-        }
-        resolve_and_ingest(&shared);
-        observed = shared.resolver_generation();
     }
     tracing::info!("resolver ticker exited");
 }

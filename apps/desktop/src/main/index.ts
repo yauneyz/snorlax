@@ -22,6 +22,7 @@ import { logger } from './logging.js';
 import { flushEvents, initAnalytics, recordAppOpen, shutdownFlush, track, trackAppInstalledOnce } from './analytics.js';
 import { openWelcomeOnce } from './analyticsBridge.js';
 import { registerIpcHandlers } from './ipc/handlers.js';
+import { waitForService, WINDOWS_STARTUP_MS } from './service/startup.js';
 import { PipeServiceConnection } from './service/client.js';
 import { MockServiceConnection } from './service/mockService.js';
 import type { ServiceConnection } from './service/connection.js';
@@ -73,7 +74,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 async function connectService(
-  timeoutMs = CONNECT_TIMEOUT_MS,
+  timeoutMs = process.platform === 'win32' ? WINDOWS_STARTUP_MS : CONNECT_TIMEOUT_MS,
 ): Promise<{ service: ServiceConnection; mock?: MockServiceConnection }> {
   if (config.useMockService) {
     logger.warn('[main] using explicitly requested in-process mock service');
@@ -83,26 +84,9 @@ async function connectService(
   }
 
   const pipe = new PipeServiceConnection(config.pipePath);
-  const connected = await Promise.race([
-    pipe.connect().then(() => true),
-    new Promise<boolean>((r) => setTimeout(() => r(false), timeoutMs)),
-  ]);
-
-  if (connected && pipe.connected) {
-    try {
-      await pipe.request('ping', undefined);
-    } catch (error) {
-      pipe.close();
-      throw error;
-    }
-    logger.info('[main] using real privileged service over named pipe');
-    return { service: pipe };
-  }
-
-  pipe.close();
-  throw new Error(
-    `Privileged service is not reachable at ${config.pipePath}. Start/install Talysman, or use pnpm dev:mock for UI-only development.`,
-  );
+  await waitForService(pipe, timeoutMs);
+  logger.info('[main] using real privileged service over named pipe');
+  return { service: pipe };
 }
 
 /** connectService, but a registered-yet-dead service gets one restart (see repairUnreachableService). */
@@ -111,8 +95,9 @@ async function connectOrRepairService(): Promise<{ service: ServiceConnection; m
     return await connectService();
   } catch (error) {
     logger.warn('[main] service unreachable on first connect', error);
-    if (!(await repairUnreachableService())) throw error;
-    return connectService(REPAIRED_CONNECT_TIMEOUT_MS);
+    const repaired = await repairUnreachableService(() => connectService(REPAIRED_CONNECT_TIMEOUT_MS));
+    if (!repaired) throw error;
+    return repaired;
   }
 }
 

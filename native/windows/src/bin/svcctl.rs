@@ -81,15 +81,18 @@ fn service_info() -> Result<ServiceInfo> {
 }
 
 fn configure_service(service: &windows_service::service::Service) -> Result<()> {
-    // SCM recovery: restart three times with a 1s delay, resetting the count daily.
+    // SCM recovery. A Task Manager "End task" / taskkill is the main threat: WinDivert dies with
+    // the process, so restart with no delay. The SCM repeats the last action for every later
+    // failure, so a genuine crash loop settles at one restart per second instead of spinning;
+    // the count resets after 10 failure-free minutes so the next kill is instant again.
     let actions = vec![
         ServiceAction {
             action_type: ServiceActionType::Restart,
-            delay: Duration::from_secs(1),
+            delay: Duration::ZERO,
         },
         ServiceAction {
             action_type: ServiceActionType::Restart,
-            delay: Duration::from_secs(1),
+            delay: Duration::ZERO,
         },
         ServiceAction {
             action_type: ServiceActionType::Restart,
@@ -97,7 +100,7 @@ fn configure_service(service: &windows_service::service::Service) -> Result<()> 
         },
     ];
     let failure_actions = ServiceFailureActions {
-        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(600)),
         reboot_msg: None,
         command: None,
         actions: Some(actions),
@@ -105,6 +108,10 @@ fn configure_service(service: &windows_service::service::Service) -> Result<()> 
     service
         .update_failure_actions(failure_actions)
         .context("set SCM recovery actions")?;
+    // Also recover when the service stops itself with an error status, not only on a crash.
+    service
+        .set_failure_actions_on_non_crash_failures(true)
+        .context("enable SCM recovery for non-crash failures")?;
 
     // NOTE: LocalSystem services already deny STOP/DELETE to non-admins by default DACL.
     // A tighter explicit DACL (deny even other admins) is a documented hardening upgrade.
@@ -318,6 +325,17 @@ fn main() {
     };
     if let Err(e) = result {
         eprintln!("error: {e:#}");
+        // The elevated process has its own console. Preserve the underlying Win32 error
+        // for the desktop installer even when it cannot read our stderr.
+        if cmd == "install" {
+            if let Some(code) = e.chain().find_map(|cause| {
+                cause.downcast_ref::<std::io::Error>()?.raw_os_error()
+            }) {
+                if code > 0 {
+                    std::process::exit(code);
+                }
+            }
+        }
         std::process::exit(1);
     }
 }

@@ -207,18 +207,43 @@ pub fn is_host_blocked(policy: &Policy, host: &str) -> bool {
 /// comparing block coverage.
 const NO_MATCH_SENTINEL: &str = "talysmannomatchsentinelhost";
 
+/// Shared by desktop enforcement and the edit gate. Strip exactly one suffix.
+fn app_stem(name: &str) -> &str {
+    let name = name.trim();
+    match name.get(name.len().saturating_sub(4)..) {
+        Some(ext) if ext.eq_ignore_ascii_case(".exe") => &name[..name.len() - 4],
+        _ => name,
+    }
+}
+
 fn norm_app_field(value: &Option<String>) -> Option<String> {
-    value
-        .as_deref()
-        .map(|v| v.trim().trim_end_matches(".exe").to_ascii_lowercase())
-        .filter(|v| !v.is_empty())
+    value.as_deref().map(app_stem).filter(|v| !v.is_empty()).map(str::to_ascii_lowercase)
+}
+
+pub fn executable_name_matches(rule: &str, image: &str) -> bool {
+    let rule = app_stem(rule);
+    !rule.is_empty() && rule.eq_ignore_ascii_case(app_stem(image))
+}
+
+/// Unix rules prefer the authored Linux name. An empty name must not mask the
+/// Windows fallback, since the edit gate treats empty fields as absent.
+pub fn unix_name_matches(app: &AppRef, name: &str) -> bool {
+    app.linux_process_name.as_deref()
+        .filter(|n| !app_stem(n).is_empty())
+        .or(app.windows_image_name.as_deref())
+        .is_some_and(|rule| executable_name_matches(rule, name))
+}
+
+// Bundle identifiers are not filenames. A final ".exe" is significant.
+fn identifier(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_ascii_lowercase)
 }
 
 /// Do two app references identify the same executable (ignoring the human label)?
 pub fn same_app(a: &AppRef, b: &AppRef) -> bool {
     norm_app_field(&a.linux_process_name) == norm_app_field(&b.linux_process_name)
         && norm_app_field(&a.windows_image_name) == norm_app_field(&b.windows_image_name)
-        && norm_app_field(&a.mac_bundle_id) == norm_app_field(&b.mac_bundle_id)
+        && identifier(&a.mac_bundle_id) == identifier(&b.mac_bundle_id)
         && norm_app_field(&a.android_package) == norm_app_field(&b.android_package)
 }
 
@@ -230,12 +255,11 @@ pub fn app_matches(app: &AppRef, target: &AppRef) -> bool {
         (&app.android_package, &target.android_package),
         (&app.linux_process_name, &target.linux_process_name),
         (&app.windows_image_name, &target.windows_image_name),
-        (&app.mac_bundle_id, &target.mac_bundle_id),
     ];
     pairs.iter().any(|(a, t)| {
         let (a, t) = (norm_app_field(a), norm_app_field(t));
         a.is_some() && a == t
-    })
+    }) || identifier(&app.mac_bundle_id).is_some_and(|id| identifier(&target.mac_bundle_id).as_ref() == Some(&id))
 }
 
 /// Whether `next` blocks at least everything `prev` blocked. Domains: every host `prev` sinkholes,
@@ -713,13 +737,30 @@ mod tests {
         assert!(is_at_least_as_restrictive(&next, &prev));
     }
 
+    #[test]
+    fn bundle_ids_are_not_executable_names() {
+        let app = AppRef { mac_bundle_id: Some("com.example.game".into()), ..Default::default() };
+        let changed = AppRef { mac_bundle_id: Some("com.example.game.exe".into()), ..Default::default() };
+        assert!(!same_app(&app, &changed));
+        assert!(!app_matches(&app, &changed));
+    }
+
+    #[test]
+    fn windows_matching_agrees_with_edits() {
+        assert!(executable_name_matches(" Chrome.EXE ", "chrome"));
+        assert!(executable_name_matches("chrome", "Chrome.exe"));
+        assert!(!executable_name_matches("chrome.exe.exe", "chrome.exe"));
+        assert!(!executable_name_matches("chrome", "chrome-helper.exe"));
+        assert!(!executable_name_matches("", ".exe"));
+    }
+
     /// `.exe` is stripped when comparing, so the same app authored from different platforms is
     /// recognized as the same executable and does not read as a relaxation.
     #[test]
     fn app_identity_ignores_the_exe_suffix_and_label() {
         let mut prev = policy(&[], &[], RuleAction::Allow);
         prev.apps = vec![AppRef {
-            windows_image_name: Some("Chrome.exe".into()),
+            windows_image_name: Some("Chrome.EXE".into()),
             linux_process_name: None,
             mac_bundle_id: None,
             android_package: None,

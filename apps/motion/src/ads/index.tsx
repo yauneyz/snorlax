@@ -25,6 +25,9 @@ import { V17, V17_SECONDS } from './v17';
 import { V18, V18_SECONDS } from './v18';
 import { V19, V19_SECONDS } from './v19';
 import { V20, V20_SECONDS } from './v20';
+import { V21, V21_SECONDS } from './v21';
+import { V22, V22_SECONDS } from './v22';
+import { EP1, EP2, EP3, EP4 } from './cte';
 import { THUMB_DEFAULTS, Thumbnail } from './thumbnail';
 
 const ADS: { id: string; component: React.FC; seconds: number }[] = [
@@ -48,6 +51,12 @@ const ADS: { id: string; component: React.FC; seconds: number }[] = [
   { id: 'ad-18-snacks-like-a-housewife', component: V18, seconds: V18_SECONDS },
   { id: 'ad-19-he-ruined-other-men', component: V19, seconds: V19_SECONDS },
   { id: 'ad-20-work-on-your-attention-spans', component: V20, seconds: V20_SECONDS },
+  { id: 'ad-21-studying-for-finals', component: V21, seconds: V21_SECONDS },
+  { id: 'ad-22-procrastination-equation', component: V22, seconds: V22_SECONDS },
+  { id: 'ad-23-cte-expectancy', component: EP1.Comp, seconds: EP1.seconds },
+  { id: 'ad-24-cte-value', component: EP2.Comp, seconds: EP2.seconds },
+  { id: 'ad-25-cte-impulsiveness', component: EP3.Comp, seconds: EP3.seconds },
+  { id: 'ad-26-cte-delay', component: EP4.Comp, seconds: EP4.seconds },
 ];
 
 export function AdCompositions() {

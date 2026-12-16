@@ -34,8 +34,13 @@ pub fn run_manager(shared: Arc<EnforceShared>, shutdown: tokio::sync::watch::Rec
             let default_action = shared.default_action();
             let blocked = shared.blocked_ips();
             let allowed = shared.allowed_ips();
-            let script = ruleset(default_action, &blocked, &allowed);
-            remove_rules();
+            // One `nft -f` is one kernel transaction: declare-delete-recreate swaps the table
+            // atomically. A separate `delete table` first left a window with no rules at all,
+            // hit on every restart because the table from before the kill is still loaded.
+            let script = format!(
+                "table inet {TABLE_NAME}\ndelete table inet {TABLE_NAME}\n{}",
+                ruleset(default_action, &blocked, &allowed)
+            );
             if apply_script(&script) {
                 installed_gen = Some(gen);
                 tracing::info!("nftables rules applied for default_action={:?}", default_action);

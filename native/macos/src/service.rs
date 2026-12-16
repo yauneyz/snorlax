@@ -28,7 +28,6 @@ async fn wait_for_state_change(events: &mut broadcast::Receiver<Value>) {
 
 pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
     let _ = crate::paths::ensure_data_dir();
-    crate::enforce::extension_policy::install();
 
     let state = PersistentState::load();
     let store = SecureStore::load();
@@ -36,6 +35,9 @@ pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
 
     let core = Arc::new(Mutex::new(Core::new(state, store, shared.clone())));
     core.lock().await.rearm_on_boot();
+    // Seed the last resolver pass before the rule managers start, so a restart after a kill
+    // re-arms with real IPs instead of an empty drop set while the first DNS pass runs.
+    enforce::resolve::seed_from_cache(&shared);
 
     {
         let shared = shared.clone();
@@ -52,6 +54,11 @@ pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
         let shutdown = shutdown.clone();
         std::thread::spawn(move || enforce::resolve::run_resolver(shared, shutdown));
     }
+
+    // Repair manifests on every daemon start. Package moves/upgrades and browser updates can
+    // remove or stale these files independently of service installation. Done after the rule
+    // managers are up so it never delays re-arming.
+    crate::enforce::extension_policy::install();
 
     // One process snapshot feeds both app blocking and the browser dead-man's switch.
     {
@@ -169,6 +176,11 @@ pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
             const PROBE: Duration = Duration::from_secs(30);
             const STUCK_AFTER: Duration = Duration::from_secs(30);
             const REPEAT_EVERY: Duration = Duration::from_secs(300);
+            // Five consecutive busy probes. Nothing legitimately holds the lock this long, and a
+            // wedged service keeps enforcing a frozen state while ignoring schedules, overrides and
+            // the UI. Exiting hands recovery to the supervisor (SCM / systemd / launchd), which
+            // restarts us immediately and re-arms from the persisted state.
+            const RESTART_AFTER: Duration = Duration::from_secs(120);
             let mut busy_since: Option<Instant> = None;
             let mut last_report: Option<Instant> = None;
             loop {
@@ -193,6 +205,10 @@ pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
                              will connect to the IPC endpoint but every request will time out",
                             since.elapsed()
                         );
+                    }
+                    if since.elapsed() >= RESTART_AFTER {
+                        tracing::error!("core lock still held after {:?}; exiting so the supervisor restarts the service", since.elapsed());
+                        std::process::exit(1);
                     }
                 }
             }

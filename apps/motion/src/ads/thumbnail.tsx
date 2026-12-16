@@ -47,6 +47,7 @@ export function Thumbnail(props: ThumbProps) {
         }}
       />
       {style === 'doc' ? <DocTitle kicker={kicker} title={title} sub={sub} y={y} /> : <Hook text={title} from={0} dur={1} y={y} size={84} pop={false} />}
+      {style === 'box' && sub ? <Hook text={sub} from={0} dur={1} y={y + 0.115} size={56} variant="dark" pop={false} /> : null}
     </Ad>
   );
 }

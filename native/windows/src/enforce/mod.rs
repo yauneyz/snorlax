@@ -16,6 +16,7 @@ pub mod browser_watchdog;
 pub mod divert;
 pub mod dns;
 pub mod extension_policy;
+mod image_identity;
 pub mod properties;
 pub mod resolve;
 pub mod wfp;
@@ -335,14 +336,30 @@ pub enum ResolvedClass {
 /// DNS sinkhole engine + IP-drop manager run for the whole service lifetime and self-gate on
 /// `focus_active`; only these persistent rules need explicit set-up/tear-down, and they survive a
 /// service kill (unlike the WinDivert layer).
+///
+/// Asynchronous: the rules take ~10 `netsh` spawns (seconds on a cold boot), and this is called
+/// with the core lock held during boot re-arm. Running them inline delayed the IPC listener and,
+/// on a restart after a kill, everything spawned after re-arm. Calls coalesce: each worker applies
+/// whatever is wanted *when it gets the lock*, so a quick on→off ends in the off state.
 pub fn apply_network(active: bool) {
-    if active {
-        wfp::block_dns_over_tls();
-        wfp::block_doh_resolvers();
-        wfp::block_quic();
-    } else {
-        teardown_network();
-    }
+    static WANTED: AtomicBool = AtomicBool::new(false);
+    static APPLIED: Mutex<Option<bool>> = Mutex::new(None);
+    WANTED.store(active, Ordering::SeqCst);
+    std::thread::spawn(|| {
+        let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
+        let want = WANTED.load(Ordering::SeqCst);
+        if *applied == Some(want) {
+            return;
+        }
+        if want {
+            wfp::block_dns_over_tls();
+            wfp::block_doh_resolvers();
+            wfp::block_quic();
+        } else {
+            wfp::clear_rules();
+        }
+        *applied = Some(want);
+    });
 }
 
 /// Remove all focus-toggled machine-level network changes (focus-off or authorized uninstall).

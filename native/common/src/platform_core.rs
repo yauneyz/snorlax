@@ -19,7 +19,7 @@ use talysman_common::blocked_sites::BlockedSites;
 use tokio::sync::{broadcast, watch, Mutex};
 
 use crate::constants::{err, PROTOCOL_VERSION, SERVICE_VERSION};
-use crate::enforce::{self, EnforceShared};
+use crate::enforce::EnforceShared;
 use crate::model::{ConfirmWhenOff, DefaultAction, FocusSource, PairedKey, Policy, RuleAction, ServiceState, TransitionKind};
 use crate::pairing;
 use crate::secure_store::{KeySecret, SecureStore};
@@ -352,7 +352,9 @@ impl Core {
             self.active = active;
             self.focus_source = source;
             self.shared.set_active(active);
-            enforce::apply_network(active);
+            // Unit tests exercise the engine without modifying the host firewall.
+            #[cfg(not(test))]
+            crate::enforce::apply_network(active);
             self.record_transition(if active { TransitionKind::FocusOn } else { TransitionKind::FocusOff }, source);
             self.emit("focusChanged", json!({ "active": active, "source": source }));
             tracing::info!("enforcement {} ({:?})", if active { "on" } else { "off" }, source);
@@ -811,30 +813,26 @@ impl Core {
     }
 
     /// Re-arm enforcement at boot for whatever the engine says is active now (replaying schedule
-    /// events missed while the service was down).
+    /// events missed while the service was down). Latched focus survives a reboot or a killed
+    /// service whether or not a key is paired: restarting must never be a way out of a session.
     pub fn rearm_on_boot(&mut self) {
-        if !self.has_paired_keys() {
-            let mut cleared = false;
-            for profile in &mut self.engine.state.profiles {
-                if profile.latch.is_on() {
-                    profile.latch = talysman_engine::model::Latch::Off;
-                    cleared = true;
-                }
-            }
-            if cleared {
-                tracing::warn!("clearing persisted profile latches because no key is paired");
-            }
-        }
         let ctx = self.ctx();
         let tick = self.engine.tick(&ctx);
         self.handle_tick(&tick);
-        // Enforcement starts from a clean slate on boot; make sure it holds the engine's view.
+        // Core starts inactive. handle_tick already activates the shared state and applies
+        // the firewall on an active boot. Repeating that work delays the IPC listener.
         self.shared.set_policy(self.network_policy.clone());
         if self.active {
-            self.shared.set_active(true);
-            enforce::apply_network(true);
             tracing::info!("re-armed enforcement on boot");
+        } else {
+            // Core started inactive, so handle_tick saw no on->off edge and never tore anything
+            // down. If focus ended while the service was dead (a schedule window closed, an
+            // override expired), the Windows Firewall rules from the last session are still
+            // installed. The Linux/macOS rule managers already clear on their first pass.
+            #[cfg(all(windows, not(test)))]
+            crate::enforce::apply_network(false);
         }
+        #[cfg(not(test))]
         self.save();
         self.recompute_presence();
     }
@@ -1240,6 +1238,33 @@ mod dispatch_tests {
 
     fn apply(core: &mut Core, command: Value) -> Result<Value, RpcError> {
         core.dispatch("applyCommand", &json!({ "command": command }))
+    }
+
+    #[test]
+    fn boot_restores_a_paired_active_policy_before_any_desktop_request() {
+        let (prior, _rx) = core_with(blocks(&["example.org"]), true);
+        let mut state = prior.state;
+        state.engine = Some(prior.engine.state);
+        let shared = Arc::new(EnforceShared::new(Policy::default(), false));
+        let mut restarted = Core::new(state, SecureStore::default(), shared.clone());
+        restarted.rearm_on_boot();
+        assert!(shared.is_active());
+        assert!(restarted.focus_active());
+        assert_eq!(restarted.snapshot().policy.blocked_domains, vec!["example.org"]);
+    }
+
+    /// Killing the service or rebooting must not end a session, even with no key paired.
+    #[test]
+    fn boot_keeps_a_latched_session_without_a_paired_key() {
+        let (prior, _rx) = core_with(blocks(&["example.org"]), true);
+        let mut state = prior.state;
+        state.paired_keys.clear();
+        state.engine = Some(prior.engine.state);
+        let shared = Arc::new(EnforceShared::new(Policy::default(), false));
+        let mut restarted = Core::new(state, SecureStore::default(), shared.clone());
+        restarted.rearm_on_boot();
+        assert!(shared.is_active());
+        assert!(restarted.focus_active());
     }
 
     #[test]

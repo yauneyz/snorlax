@@ -165,10 +165,12 @@ pub fn relaxations(prev: &ProfileConfig, next: &ProfileConfig, now_ms: i64) -> V
     out.extend(pool_relaxations(&prev.pools, &next.pools));
     out.extend(schedule_relaxations(&prev.schedule, &next.schedule));
 
+    // advance() fires every unfired Off, including overdue events submitted by a stale
+    // editor. Never accept an immediate shutdown as a harmless schedule edit.
     let pending = |c: &ProfileConfig, action: OnOff| -> Vec<(i64, OnOff)> {
         c.one_shots
             .iter()
-            .filter(|e| e.fired_at_ms.is_none() && e.at_ms > now_ms && e.action == action)
+            .filter(|e| e.fired_at_ms.is_none() && e.action == action && (action == OnOff::Off || e.at_ms > now_ms))
             .map(|e| (e.at_ms, e.action))
             .collect()
     };

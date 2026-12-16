@@ -16,7 +16,9 @@ Stages (default: all, in this order):
 
 Clips can also be real footage instead of generated video: `{footage: <file>, trim: [start, end]}`
 (the file relative to the spec's `footage_dir`, itself relative to marketing/short-form). The
-generate stages skip them; `publish` trims and conforms them like any other clip.
+generate stages skip them; `publish` trims and conforms them like any other clip. Optional for
+footage: `af:` (an ffmpeg audio filter applied at publish) and `words:` (a hand-checked transcript
+json used for captions instead of ASR).
 
 Every generated file gets a `<file>.spec.json` sidecar with the exact settings and input hashes
 that made it; a stage skips an item whose sidecar still matches, so editing one prompt in a spec
@@ -95,7 +97,7 @@ def stage_refs(_v, only, force):
 
 
 def resolve_image(v, name: str) -> Path:
-    """A still id in this video, a shared ref name, or `clip:<id>` (that clip's last frame)."""
+    """A still id in this video, `<video-id>/<still>`, a shared ref name, or `clip:<id>` (that clip's last frame)."""
     if name.startswith("clip:"):
         cid = name[5:]
         src = clip_out(v, cid)
@@ -105,6 +107,9 @@ def resolve_image(v, name: str) -> Path:
         return out
     if name in v.get("stills", {}):
         return v["work"] / "stills" / f"{name}.png"
+    if "/" in name:  # another video's still: `<video-id>/<still>` (series reference packs)
+        vid, sid = name.split("/", 1)
+        return WORK / vid / "stills" / f"{sid}.png"
     return ref_path(name)
 
 
@@ -334,6 +339,8 @@ def stage_publish(v, only, force):
             continue
         out = pub / f"{cid}.mp4"
         spec = {"src": sha(src) if not c.get("footage") else f"{src.name}:{src.stat().st_size}", "size": c.get("publish_size", [FINAL_W, FINAL_H]), "trim": c.get("trim")}
+        if c.get("af"):  # audio filter for phone footage (e.g. high-pass + denoise + level match), ffmpeg -af syntax
+            spec["af"] = c["af"]
         if not fresh(out, spec, force):
             # Conform: lanczos cover-scale to the target (1080x1920, or `publish_size`, e.g. a split-screen
             # half), centre crop, light sharpen. Phone footage (variable frame rate) is resampled to 30 fps.
@@ -341,9 +348,17 @@ def stage_publish(v, only, force):
             print(f"[publish] {v['id']}/{cid}", file=sys.stderr)
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", *cut, "-i", str(src), "-vf",
                             f"scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,crop={tw}:{th},unsharp=5:5:0.45:5:5:0,fps=30", "-c:v", "libx264", "-crf", "14", "-preset", "slow",
-                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", str(out)], check=True)
+                            "-pix_fmt", "yuv420p", *(["-af", c["af"]] if c.get("af") else []), "-c:a", "aac", "-b:a", "256k", "-ar", "48000", str(out)], check=True)
             mark(out, spec)
-        if c.get("captions"):
+        if c.get("words"):
+            # A hand-checked transcript ([{w, s, e}] in source-file seconds, relative to the video dir)
+            # instead of ASR: for real footage, where WhisperX's VAD can drop quiet takes and misspell names.
+            wsrc = v["dir"] / c["words"]
+            wj = pub / f"{cid}.words.json"
+            if not fresh(wj, {"words": sha(wsrc)}, force):
+                shutil.copy(wsrc, wj)
+                mark(wj, {"words": sha(wsrc)})
+        elif c.get("captions"):
             wj = pub / f"{cid}.words.json"
             if not fresh(wj, spec, force):
                 words(src, wj)

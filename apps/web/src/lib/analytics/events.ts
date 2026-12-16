@@ -117,7 +117,8 @@ export const ANALYTICS_EVENT_PROPS = {
   }),
   service_install_failed: z.object({
     platform: analyticsPlatform,
-    reason: z.string().max(256),
+    // Older Windows clients send the entire PowerShell error (264+ characters).
+    reason: z.string().max(2000),
   }),
   usb_pair_failed: z.object({ reason: z.string().max(256) }),
   bootstrap_failed: z.object({

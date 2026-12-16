@@ -127,3 +127,6 @@ fn signal(sys: &System, pid: u32, sig: Signal) {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../../common/src/platform_app_disconnect_tests.rs");

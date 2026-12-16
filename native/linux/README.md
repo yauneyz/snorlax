@@ -7,6 +7,8 @@ the Electron app, but swaps the platform edges:
   in console/dev mode.
 - Service manager: `talysman-svcctl install` writes and starts a systemd unit.
 - Website blocking: focusd-style nftables output-hook rules fed by a warm resolver-owned IP bank.
+- App blocking checks the executable basename, including Nix wrappers, and the process name.
+  The service keeps enforcing active rules when the desktop client closes.
 - USB keys: `.talysman/key.bin` on mounted drives under `/run/media`, `/media`, or `/mnt`.
 
 The resolver refreshes A/AAAA records directly through `/etc/resolv.conf` nameservers, then public

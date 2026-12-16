@@ -136,7 +136,18 @@ fn run_scm_service() -> anyhow::Result<()> {
     status_handle.set_service_status(running)?;
 
     tracing::info!("Talysman service entering run loop");
+    let stop_requested = shutdown_rx.clone();
     service::run_blocking(resolve_pipe(PIPE_BASE_PROD), shutdown_rx);
+
+    // The run loop only returns on its own when something fatal happened (e.g. the IPC
+    // endpoint could not be set up). Reporting SERVICE_STOPPED with exit code 0 here would read
+    // to the SCM as a deliberate stop, and its recovery actions would never fire: blocking would
+    // stay off until the next reboot. Exit without reporting Stopped so the SCM treats it as a
+    // crash and restarts us.
+    if !*stop_requested.borrow() {
+        tracing::error!("service run loop ended without a stop request; exiting so the SCM restarts us");
+        std::process::exit(1);
+    }
 
     let stopped = ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,

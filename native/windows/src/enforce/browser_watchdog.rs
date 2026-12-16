@@ -35,6 +35,7 @@ pub async fn run_browser_watchdog(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut sys = System::new();
+    let mut images = super::image_identity::ImageCache::default();
     let mut wd = Watchdog::default();
     let mut app_blocked_at: std::collections::HashMap<String, std::time::Instant> = std::collections::HashMap::new();
     let mut changes = shared.subscribe_changes();
@@ -56,7 +57,7 @@ pub async fn run_browser_watchdog(
                 sys.refresh_processes();
                 if monitor_apps {
                     // Tell Electron so it can offer the unlock popup; once per app per 5 s.
-                    for app in apps::enforce_snapshot(&sys, &policy) {
+                    for app in apps::enforce_snapshot(&sys, &policy, &mut images) {
                         let key = app.label.clone();
                         let due = app_blocked_at.get(&key).is_none_or(|at: &std::time::Instant| at.elapsed() >= APP_BLOCKED_DEBOUNCE);
                         if due {
@@ -176,3 +177,6 @@ fn terminate(pid: u32) {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../../common/src/platform_app_disconnect_tests.rs");

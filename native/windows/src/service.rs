@@ -32,14 +32,18 @@ async fn wait_for_state_change(events: &mut broadcast::Receiver<Value>) {
 /// Async entry point. Runs until `shutdown` flips to true.
 pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
     let _ = crate::paths::ensure_data_dir();
-    crate::enforce::extension_policy::install();
 
+    // Restart path ordering matters: after a kill the WinDivert layers are gone until the threads
+    // below reopen them. Re-arm (cheap: the firewall rules are applied in the background), seed
+    // the last resolver pass so the first IP-drop filter has real IPs, then start the engines.
+    // Anything slower (manifest repair) waits until enforcement is back up.
     let state = PersistentState::load();
     let store = SecureStore::load();
     let shared = Arc::new(EnforceShared::new(crate::model::Policy::default(), false));
 
     let core = Arc::new(Mutex::new(Core::new(state, store, shared.clone())));
     core.lock().await.rearm_on_boot();
+    enforce::resolve::seed_from_cache(&shared);
 
     // The WinDivert packet engines run on dedicated OS threads (WinDivert recv is blocking). They
     // self-gate on focus_active and are cleaned up on process exit.
@@ -64,6 +68,10 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
         let shutdown = shutdown.clone();
         std::thread::spawn(move || enforce::resolve::run_resolver(shared, shutdown));
     }
+
+    // Repair the native-messaging manifests on every start (package moves and browser updates can
+    // stale them). Done after the engines are up so it never delays re-arming after a kill.
+    crate::enforce::extension_policy::install();
 
     // One process snapshot feeds both app blocking and the browser dead-man's switch.
     {
@@ -183,6 +191,11 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
             const PROBE: Duration = Duration::from_secs(30);
             const STUCK_AFTER: Duration = Duration::from_secs(30);
             const REPEAT_EVERY: Duration = Duration::from_secs(300);
+            // Five consecutive busy probes. Nothing legitimately holds the lock this long, and a
+            // wedged service keeps enforcing a frozen state while ignoring schedules, overrides and
+            // the UI. Exiting hands recovery to the supervisor (SCM / systemd / launchd), which
+            // restarts us immediately and re-arms from the persisted state.
+            const RESTART_AFTER: Duration = Duration::from_secs(120);
             let mut busy_since: Option<Instant> = None;
             let mut last_report: Option<Instant> = None;
             loop {
@@ -207,6 +220,10 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
                              will connect to the IPC endpoint but every request will time out",
                             since.elapsed()
                         );
+                    }
+                    if since.elapsed() >= RESTART_AFTER {
+                        tracing::error!("core lock still held after {:?}; exiting so the supervisor restarts the service", since.elapsed());
+                        std::process::exit(1);
                     }
                 }
             }

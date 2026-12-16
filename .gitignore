@@ -112,3 +112,13 @@ marketing/emails/
 marketing/short-form/videos/
 __pycache__/
 marketing/short-form/pipeline/fonts/
+
+# Raw phone footage, photo dumps and source archives for homemade/kit ads
+# (hundreds of MB; GitHub rejects >100 MB files). Scripts/notes stay tracked.
+marketing/short-form/homemade/**/*.mp4
+marketing/short-form/homemade/**/*.mov
+marketing/short-form/homemade/**/*.zip
+marketing/short-form/homemade/*/footage/
+marketing/short-form/homemade/*/Photos-*/
+marketing/short-form/kits/**/*.mp4
+marketing/short-form/kits/**/*.zip

@@ -92,6 +92,7 @@ export class PipeServiceConnection implements ServiceConnection {
     const socket = net.connect({ path: this.pipePath });
     this.socket = socket;
     let buffer = '';
+    let disconnectReason: string | undefined;
 
     socket.setEncoding('utf8');
 
@@ -138,18 +139,17 @@ export class PipeServiceConnection implements ServiceConnection {
     socket.on('error', (e) => {
       if (this.socket !== socket) return;
       logger.warn(`[service] socket error: ${(e).message}`);
-      // Only the case a fresh install can't see: a previously-working connection just broke
-      // mid-session. A not-yet-established connect attempt failing is already covered by
-      // bootstrap_failed from connectService()'s own throw — tracking every retry here too
-      // would just be noise on top of that.
-      if (this.connected) {
-        track('service_disconnected', { message: e.message });
-        void flushEvents();
-      }
+      disconnectReason = e.message;
     });
 
     socket.on('close', () => {
       if (this.socket !== socket) return;
+      // Windows can signal EOF without an error. Record once, excluding failed
+      // initial attempts and deliberate close() calls (which detach the socket).
+      if (this.connected) {
+        track('service_disconnected', { message: (disconnectReason ?? 'Service closed the connection.').slice(0, 2000) });
+        void flushEvents();
+      }
       this.connected = false;
       this.socket = null;
       this.rejectPending(makeError('DISCONNECTED', 'Service disconnected.'));

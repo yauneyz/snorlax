@@ -136,6 +136,9 @@ impl PersistentState {
         let mut state = match primary {
             Some(state) => state,
             None => {
+                if primary_bytes.is_some() {
+                    Self::quarantine_corrupt_primary();
+                }
                 let backup = fs::read(paths::state_backup_file())
                     .ok()
                     .and_then(|bytes| Self::parse(&bytes, "state.json.bak"));
@@ -161,6 +164,18 @@ impl PersistentState {
             }
         }
         state
+    }
+
+    /// Move an unparseable `state.json` aside. Left in place, the next `save` would rotate it over
+    /// `state.json.bak` - the very file `load` may just have recovered from - and the evidence of
+    /// what went wrong would be overwritten too.
+    fn quarantine_corrupt_primary() {
+        let primary = paths::state_file();
+        let aside = primary.with_extension(format!("json.corrupt-{}", now_ms()));
+        match fs::rename(&primary, &aside) {
+            Ok(()) => tracing::error!("state: kept the unreadable state file at {}", aside.display()),
+            Err(e) => tracing::error!("state: could not move the unreadable state file aside: {e}"),
+        }
     }
 
     /// Bring a freshly-loaded state up to the current shape. Returns true when it upgraded a v5
@@ -265,7 +280,15 @@ impl PersistentState {
                 let _ = fs::remove_file(&backup_tmp_path);
             }
         }
-        fs::rename(&tmp_path, state_path)?;
+        fs::rename(&tmp_path, &state_path)?;
+        // The rename is only durable once the directory entry is: without this a power cut or
+        // hard reset shortly after a save can come back with the previous file (or none).
+        #[cfg(unix)]
+        if let Some(dir) = state_path.parent() {
+            if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
+                tracing::warn!("state: could not sync the data directory: {e}");
+            }
+        }
         Ok(())
     }
 }

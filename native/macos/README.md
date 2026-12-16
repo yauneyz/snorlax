@@ -18,9 +18,9 @@ NDJSON-RPC protocol as the Electron app, but swaps the platform edges:
   `www.` variants and DoH-bypass endpoints), flushed via `dscacheutil -flushcache` +
   `killall -HUP mDNSResponder`. macOS ships no dnsmasq; deeper subdomains are caught by the pf
   IP rules.
-- App/browser identity: the CFBundleIdentifier of the innermost enclosing `.app` bundle, read
-  from `Contents/Info.plist`. Helper bundles (`com.google.Chrome.helper`) prefix-match their
-  browser, so the watchdog collapses them into the browser root as on other platforms.
+- App blocking checks each enclosing `.app` bundle identifier, then the executable and process
+  names. This covers nested helpers with their own identifiers. Browser classification still
+  uses the innermost bundle. The daemon keeps enforcing active rules when the desktop closes.
 - USB keys: volumes under `/Volumes` (symlinks skipped — the boot volume's entry is one), using
   the `diskutil info` "Volume UUID" as the primary identity signal (cached per mount point).
   `.talysman/key.bin` is written only when a volume exposes no stable UUID.

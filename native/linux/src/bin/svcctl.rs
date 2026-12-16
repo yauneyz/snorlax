@@ -22,19 +22,24 @@ fn svc_exe_path() -> Result<PathBuf> {
     Ok(dir.join("talysman-svc"))
 }
 
+/// Restart policy: a `kill` must bring the daemon straight back (`RestartSec=100ms`), and
+/// `StartLimitIntervalSec=0` stops systemd giving up for good after 5 quick restarts (its default),
+/// which a few kills in a row would otherwise trigger. No `network-online.target` dependency: the
+/// resolver copes with no network, and waiting for it delayed re-arming at boot by up to the
+/// wait-online timeout.
 fn unit_text() -> Result<String> {
     let exe = svc_exe_path()?;
     Ok(format!(
         r#"[Unit]
 Description={SERVICE_DISPLAY_NAME}
-After=network-online.target nftables.service
-Wants=network-online.target
+After=nftables.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart={}
 Restart=always
-RestartSec=1
+RestartSec=100ms
 RuntimeDirectory=talysman
 RuntimeDirectoryMode=0755
 StateDirectory=talysman
