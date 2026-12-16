@@ -6,8 +6,8 @@
 //! 1. **Service DACL** — the `TalysmanSvc` object's DACL gets a deny ACE for the local
 //!    Administrators group (S-1-5-32-544) covering STOP / PAUSE-CONTINUE / CHANGE-CONFIG /
 //!    DELETE / WRITE_DAC / WRITE_OWNER / QUERY-CONFIG, so `sc stop`, services.msc and
-//!    `sc delete` all fail with ACCESS_DENIED for a logged-in admin. SYSTEM keeps full
-//!    control; every other existing allow ACE is preserved (the deny ACE is prepended to a
+//!    `sc delete` all fail with ACCESS_DENIED for a logged-in admin. SYSTEM may also lose
+//!    access. Existing allow ACEs are preserved (the deny ACE is prepended to a
 //!    copy of the original DACL, never replaces it).
 //! 2. **SafeBoot registration** — `HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\{Minimal,
 //!    Network}\TalysmanSvc` (default value "Service") so the service — and its self-heal —
@@ -17,8 +17,7 @@
 //!    while the mode is on (idempotent re-assertion) and [`undo`] when the mode is off but
 //!    hardening lingers (a half-failed apply, or a state edit).
 //!
-//! Cleanup failures must remain visible. An emergency default DACL can recover access
-//! without reproducing the original permissions. Treat that as incomplete restoration.
+//! Recovery uses a per-cycle journal. Missing historical values require manual review.
 //!
 //! Deliberately NOT here (v1): file ACL hardening — electron-updater replaces the binaries
 //! elevated, and denying Administrators write to the install dir would break auto-update.
@@ -94,17 +93,16 @@ fn marker_file() -> PathBuf {
     paths::data_dir().join("harden.marker")
 }
 
-/// One-time backup of the service's original (self-relative) security descriptor, taken
-/// before the first harden so [`undo`] can restore exactly what was there.
+mod recovery;
+
+// Legacy drafts only saved a descriptor.
 fn dacl_backup_file() -> PathBuf {
     paths::data_dir().join("service-dacl.bak")
 }
 
-/// True when hardening is (believed to be) currently applied — the marker [`apply`] writes.
-/// Only the self-heal loop and [`undo`] consult it; it is never the source of truth for the
-/// *intent* (that is `Settings::removal_resistant_mode`).
+/// Also recognize interrupted writes that predate the completion marker.
 pub fn is_hardened() -> bool {
-    marker_file().exists()
+    recovery::pending()
 }
 
 // ---------------------------------------------------------------------------
@@ -361,11 +359,7 @@ fn harden_service_dacl(svc: SC_HANDLE) -> Result<()> {
     }
     .context("QueryServiceObjectSecurity")?;
 
-    // Back up the original exactly once — never overwrite the true original.
-    if !dacl_backup_file().exists() {
-        std::fs::write(dacl_backup_file(), &sd_buf).context("back up original service DACL")?;
-        tracing::info!("saved original service DACL backup");
-    }
+    recovery::backup(svc, &sd_buf).context("record Windows recovery state")?;
 
     // SAFETY: caller frees the SID below.
     let ba_sid = unsafe { alloc_sid(&[32, 544]) }.context("allocate Administrators SID")?;
@@ -377,7 +371,7 @@ fn harden_service_dacl(svc: SC_HANDLE) -> Result<()> {
     // SAFETY: `sd_buf` holds a valid self-relative SD; out-params are valid locals.
     unsafe {
         GetSecurityDescriptorDacl(
-            PSECURITY_DESCRIPTOR(sd_buf.as_ptr().cast::<c_void>()),
+            PSECURITY_DESCRIPTOR(sd_buf.as_ptr().cast_mut().cast::<c_void>()),
             &mut dacl_present,
             &mut dacl,
             &mut dacl_defaulted,
@@ -410,7 +404,7 @@ fn harden_service_dacl(svc: SC_HANDLE) -> Result<()> {
         SetServiceObjectSecurity(
             svc,
             DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR(rel.as_ptr().cast::<c_void>()),
+            PSECURITY_DESCRIPTOR(rel.as_ptr().cast_mut().cast::<c_void>()),
         )
     }
     .context("SetServiceObjectSecurity")?;
@@ -418,74 +412,6 @@ fn harden_service_dacl(svc: SC_HANDLE) -> Result<()> {
     Ok(())
 }
 
-/// Restore the original permissions when possible. A fallback requires manual review.
-fn restore_service_dacl() -> Result<()> {
-    // Recovery does not need to read or change the service start configuration.
-    let scm = unsafe { OpenSCManagerW(None, None, 1) }.context("OpenSCManager for recovery")?;
-    let name = to_wide(SERVICE_NAME);
-    let opened = unsafe { OpenServiceW(scm, PCWSTR(name.as_ptr()), WRITE_DAC) };
-    unsafe { let _ = CloseServiceHandle(scm); }
-    let svc = opened.context("OpenService for permission recovery")?;
-    let result = (|| -> Result<()> {
-        use windows::Wdk::System::SystemServices::RtlValidRelativeSecurityDescriptor;
-        if let Ok(mut bytes) = std::fs::read(dacl_backup_file()) {
-            let descriptor = PSECURITY_DESCRIPTOR(bytes.as_mut_ptr().cast::<c_void>());
-            // Validate offsets against the actual file length before passing an unbounded
-            // descriptor pointer to the service manager. A relative header is 20 bytes.
-            if bytes.len() >= 20 && unsafe {
-                RtlValidRelativeSecurityDescriptor(
-                    descriptor,
-                    u32::try_from(bytes.len())?,
-                    DACL_SECURITY_INFORMATION.0,
-                ).as_bool()
-            } {
-                unsafe { SetServiceObjectSecurity(svc, DACL_SECURITY_INFORMATION, descriptor) }
-                    .context("restore original service permissions")?;
-                return Ok(());
-            }
-        }
-        // Constructed default: allow SYSTEM full + allow Administrators full.
-        // SAFETY: caller frees both SIDs below.
-        let system_sid = unsafe { alloc_sid(&[18]) }?;
-        let ba_sid = unsafe { alloc_sid(&[32, 544]) }?;
-        let total = ACL_HEADER + ace_size(1) + ace_size(2);
-        let mut acl = vec![0u8; total];
-        // SAFETY: `acl` is a zeroed buffer of `total` bytes.
-        unsafe {
-            InitializeAcl(acl.as_mut_ptr() as *mut ACL, total as u32, ACL_REVISION)?;
-            AddAccessAllowedAce(
-                acl.as_mut_ptr() as *mut ACL,
-                ACL_REVISION,
-                SYSTEM_FULL,
-                system_sid,
-            )?;
-            AddAccessAllowedAce(
-                acl.as_mut_ptr() as *mut ACL,
-                ACL_REVISION,
-                SYSTEM_FULL,
-                ba_sid,
-            )?;
-        }
-        let restored = unsafe { absolutize_dacl(&acl) }.and_then(|mut rel| {
-            unsafe {
-                SetServiceObjectSecurity(
-                    svc,
-                    DACL_SECURITY_INFORMATION,
-                    PSECURITY_DESCRIPTOR(rel.as_mut_ptr().cast::<c_void>()),
-                )
-            }
-            .context("SetServiceObjectSecurity(default)")
-        });
-        unsafe { FreeSid(system_sid) };
-        unsafe { FreeSid(ba_sid) };
-        restored?;
-        anyhow::bail!("Default permissions applied. Original permissions unavailable for verification.")
-    })();
-    unsafe {
-        let _ = CloseServiceHandle(svc);
-    }
-    result
-}
 
 // ---------------------------------------------------------------------------
 // Service config + SafeBoot
@@ -561,24 +487,6 @@ fn ensure_safeboot_keys() -> Result<()> {
     Ok(())
 }
 
-/// Missing entries are already clean. Preserve errors for retry and avoid recursive deletion.
-fn remove_safeboot_keys() -> Result<()> {
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-    use windows::Win32::System::Registry::{RegDeleteKeyW, HKEY_LOCAL_MACHINE};
-    let mut failures = Vec::new();
-    for group in ["Minimal", "Network"] {
-        let key = safeboot_key(group);
-        let path = to_wide(key.strip_prefix(r"HKLM\").context("invalid registry path")?);
-        let status = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, PCWSTR(path.as_ptr())) };
-        if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
-            if let Err(e) = status.ok() {
-                failures.push(format!("{group}: {e}"));
-            }
-        }
-    }
-    anyhow::ensure!(failures.is_empty(), "Safe Mode cleanup failed: {}", failures.join(", "));
-    Ok(())
-}
 
 // ---------------------------------------------------------------------------
 // Secure Boot detection (diagnostic)
@@ -669,21 +577,7 @@ pub fn apply() -> Result<()> {
     Ok(())
 }
 
-/// Undo all hardening, in reversibility order: restore the original DACL (backup, else
-/// constructed default) → remove SafeBoot keys → remove the marker. Idempotent and safe to
-/// call when hardening was never applied. This is the path that keeps the mode reversible —
-/// it runs as LocalSystem through the IPC setter, which is why the pipe (not svcctl) is the
-/// escape hatch.
+/// Resume recovery without replaying verified steps.
 pub fn undo() -> Result<()> {
-    let permissions = restore_service_dacl();
-    let registry = remove_safeboot_keys();
-    permissions?;
-    registry?;
-    match std::fs::remove_file(marker_file()) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).context("remove harden marker"),
-    }
-    tracing::info!("removal-resistant hardening undone");
-    Ok(())
+    recovery::undo()
 }

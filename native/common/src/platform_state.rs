@@ -263,33 +263,68 @@ impl PersistentState {
     /// and focus state on the next load; this bounds that window to zero and gives `load()` a
     /// verified-once fallback to recover from.
     pub fn save(&self) -> Result<()> {
+        self.save_inner(false)
+    }
+
+    /// Once Windows cleanup succeeds, the previous primary is a transient
+    /// pending state. Both recovery paths must now see the completed state.
+    #[cfg(windows)]
+    pub(crate) fn save_after_cleanup(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.settings.removal_resistant_mode && !self.settings.removal_recovery_pending,
+            "cannot finalize incomplete recovery"
+        );
+        self.save_inner(true)
+    }
+
+    fn save_inner(&self, cleanup_complete: bool) -> Result<()> {
         paths::ensure_data_dir()?;
         let json = serde_json::to_vec_pretty(self)?;
+        Self::write_snapshot(
+            &json,
+            &paths::state_file(),
+            &paths::state_tmp_file(),
+            &paths::state_backup_file(),
+            cleanup_complete,
+        )
+    }
 
-        let tmp_path = paths::state_tmp_file();
-        let file = fs::File::create(&tmp_path)?;
-        {
+    fn write_snapshot(
+        json: &[u8],
+        state_path: &std::path::Path,
+        tmp_path: &std::path::Path,
+        backup_path: &std::path::Path,
+        cleanup_complete: bool,
+    ) -> Result<()> {
+        let stage = |path: &std::path::Path| -> std::io::Result<()> {
             use std::io::Write;
-            let mut file = &file;
-            file.write_all(&json)?;
-        }
-        file.sync_all()?;
-        drop(file);
-
-        let state_path = paths::state_file();
-        if state_path.exists() {
+            let mut file = fs::File::create(path)?;
+            file.write_all(json)?;
+            file.sync_all()
+        };
+        stage(tmp_path)?;
+        let backup_tmp_path = backup_path.with_extension("bak.tmp");
+        if cleanup_complete {
+            // Publish the clean fallback first. If either rename fails, the
+            // pending primary remains authoritative and the user can retry.
+            if let Err(error) = stage(&backup_tmp_path)
+                .and_then(|_| fs::rename(&backup_tmp_path, backup_path))
+            {
+                let _ = fs::remove_file(&backup_tmp_path);
+                let _ = fs::remove_file(tmp_path);
+                return Err(error.into());
+            }
+        } else if state_path.exists() {
             // Stage the backup without moving the live state. A service restart between
             // these renames must still find the old primary or its atomic replacement.
-            let backup_path = paths::state_backup_file();
-            let backup_tmp_path = backup_path.with_extension("bak.tmp");
-            if let Err(error) = fs::copy(&state_path, &backup_tmp_path)
-                .and_then(|_| fs::rename(&backup_tmp_path, &backup_path))
+            if let Err(error) = fs::copy(state_path, &backup_tmp_path)
+                .and_then(|_| fs::rename(&backup_tmp_path, backup_path))
             {
                 tracing::warn!("state: could not rotate backup: {error}");
                 let _ = fs::remove_file(&backup_tmp_path);
             }
         }
-        fs::rename(&tmp_path, &state_path)?;
+        fs::rename(tmp_path, state_path)?;
         // The rename is only durable once the directory entry is: without this a power cut or
         // hard reset shortly after a save can come back with the previous file (or none).
         #[cfg(unix)]
@@ -306,6 +341,47 @@ impl PersistentState {
 mod migration_tests {
     use super::*;
     use crate::model::{RuleAction, DEFAULT_PROFILE_ID};
+
+    #[test]
+    fn cleanup_replaces_pending_fallback_and_normal_rotation_resumes() {
+        let dir = std::env::temp_dir().join(format!("talysman-state-{}", random_device_id()));
+        fs::create_dir(&dir).unwrap();
+        let primary = dir.join("state.json");
+        let tmp = dir.join("state.json.tmp");
+        let backup = dir.join("state.json.bak");
+        let save = |s: &PersistentState, finalizing| {
+            PersistentState::write_snapshot(
+                &serde_json::to_vec(s).unwrap(), &primary, &tmp, &backup, finalizing,
+            )
+        };
+        let mut state = PersistentState::default();
+        state.settings.removal_recovery_pending = true;
+        save(&state, false).unwrap();
+        let pending = fs::read(&primary).unwrap();
+        state.settings.removal_recovery_pending = false;
+        state.usage_seq = 42;
+
+        // A blocked backup must not publish success or lose the retry state.
+        fs::create_dir(&backup).unwrap();
+        assert!(save(&state, true).is_err());
+        assert_eq!(fs::read(&primary).unwrap(), pending);
+        fs::remove_dir(&backup).unwrap();
+        save(&state, true).unwrap();
+        let clean = fs::read(&primary).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), clean);
+        let fallback = PersistentState::recover_backup(serde_json::from_slice(&clean).unwrap());
+        assert!(!fallback.settings.removal_recovery_pending);
+        assert!(!fallback.settings.removal_resistant_mode);
+        assert_eq!(fallback.usage_seq, 42);
+
+        state.usage_seq += 1;
+        save(&state, false).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), clean);
+        assert_ne!(fs::read(&primary).unwrap(), clean);
+        fs::remove_file(primary).unwrap();
+        fs::remove_file(backup).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn fallback_cannot_restore_revoked_consent() {

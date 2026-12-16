@@ -233,8 +233,15 @@ impl Core {
     }
 
     fn try_save(&mut self) -> Result<(), RpcError> {
+        self.try_save_with(PersistentState::save)
+    }
+
+    fn try_save_with(
+        &mut self,
+        save: fn(&PersistentState) -> anyhow::Result<()>,
+    ) -> Result<(), RpcError> {
         self.state.engine = Some(self.engine.state.clone());
-        let result = self.state.save();
+        let result = save(&self.state);
         self.state.engine = None;
         result.map_err(|e| {
             tracing::error!("state save failed: {e}");
@@ -485,16 +492,25 @@ impl Core {
             {
                 return Ok(());
             }
-            self.state.settings.removal_resistant_mode = false;
-            self.state.settings.removal_recovery_pending = true;
+            let was_enabled = self.state.settings.removal_resistant_mode;
+            let was_pending = self.state.settings.removal_recovery_pending;
+            if was_enabled || !was_pending {
+                self.state.settings.removal_resistant_mode = false;
+                self.state.settings.removal_recovery_pending = true;
+                if let Err(error) = self.try_save() {
+                    // No Windows writes until the user's decision is durable.
+                    self.state.settings.removal_resistant_mode = was_enabled;
+                    self.state.settings.removal_recovery_pending = was_pending;
+                    return Err(error);
+                }
+            }
             let result = (|| {
-                self.try_save()?;
                 crate::harden::undo().map_err(|e| {
                     tracing::error!("Windows cleanup failed: {e:#}");
-                    RpcError::new(err::INTERNAL, "Windows cleanup is incomplete. Retry cleanup or contact support.")
+                    RpcError::new(err::INTERNAL, format!("Windows cleanup incomplete. {e}"))
                 })?;
                 self.state.settings.removal_recovery_pending = false;
-                self.try_save()
+                self.try_save_with(PersistentState::save_after_cleanup)
             })();
             self.state.settings.removal_recovery_pending = result.is_err();
             self.emit("settingsChanged", json!({ "settings": self.state.settings.clone() }));

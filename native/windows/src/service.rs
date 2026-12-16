@@ -41,7 +41,11 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
     // below reopen them. Re-arm (cheap: the firewall rules are applied in the background), seed
     // the last resolver pass so the first IP-drop filter has real IPs, then start the engines.
     // Anything slower (manifest repair) waits until enforcement is back up.
-    let state = PersistentState::load();
+    let mut state = PersistentState::load();
+    // Surface interrupted recovery even if the primary settings file was lost.
+    if !state.settings.removal_resistant_mode && crate::harden::is_hardened() {
+        state.settings.removal_recovery_pending = true;
+    }
     let store = SecureStore::load();
     let shared = Arc::new(EnforceShared::new(crate::model::Policy::default(), false));
 
