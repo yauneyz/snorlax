@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Block files over the size limit from being committed (raw footage, zips...).
+# Override for one commit: MAX_FILE_MB=200 git commit ...  or  git commit --no-verify
+limit_mb=${MAX_FILE_MB:-10}
+limit=$((limit_mb * 1024 * 1024))
+bad=$(git diff --cached --name-only --diff-filter=AMCR -z |
+  while IFS= read -r -d '' f; do
+    size=$(git cat-file -s ":$f" 2>/dev/null) || continue
+    [ "$size" -gt "$limit" ] && printf '  %6s MB  %s\n' "$((size / 1024 / 1024))" "$f"
+  done)
+if [ -n "$bad" ]; then
+  echo "pre-commit: staged files exceed ${limit_mb} MB:" >&2
+  echo "$bad" >&2
+  echo "Unstage them (git restore --staged <file>) and add a .gitignore rule." >&2
+  exit 1
+fi
