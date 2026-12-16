@@ -113,6 +113,9 @@ pub struct Settings {
     /// hardening change. Windows enforcement only — other platforms ignore this field.
     #[serde(default)]
     pub removal_resistant_mode: bool,
+    /// Consent was revoked, but Windows cleanup has not been confirmed.
+    #[serde(default)]
+    pub removal_recovery_pending: bool,
 }
 
 fn default_true() -> bool {
@@ -131,6 +134,7 @@ impl Default for Settings {
             confirm_message: String::new(),
             regex_domain_patterns_enabled: false,
             removal_resistant_mode: false,
+            removal_recovery_pending: false,
         }
     }
 }

@@ -85,7 +85,7 @@
   nsExec::ExecToStack '"$INSTDIR\resources\bin\talysman-svcctl.exe" guard-uninstall'
   Pop $0
   ${If} $0 == 10
-    MessageBox MB_OK|MB_ICONSTOP "Talysman is currently enforcing focus and no paired USB key is present.$\n$\nInsert your key, then uninstall again." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Talysman requires your paired USB key to uninstall (focus is active and/or Removal-Resistant Mode is on).$\n$\nInsert your key, then uninstall again." /SD IDOK
     Abort
   ${ElseIf} $0 != 0
     MessageBox MB_OK|MB_ICONSTOP "Talysman could not verify that uninstall is safe (code $0).$\n$\nRestart Windows and try again. If this continues, contact Talysman support." /SD IDOK

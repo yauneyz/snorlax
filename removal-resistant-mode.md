@@ -3,8 +3,37 @@
 > Working plan for the "Removal-Resistant Mode" feature. Written to survive context compaction.
 > Update the Status section as work proceeds.
 
-**Status (2026-12-16):** Codebase fully explored, design settled, planning doc created.
-Implementation NOT yet started. See §8 for the concrete next steps.
+**Status (2026-12-16): v1 implementation complete, pending Windows-box verification.**
+
+Done (all gated behind opt-in `removalResistantMode`, default OFF; install behaviour unchanged
+when off — see §10 for final decisions that supersede parts of this plan):
+
+- `removal_resistant_mode: bool` in `Settings` (`native/common/src/model.rs`, serde default
+  false) + `packages/shared/src/settings.ts`; RPC arms `getRemovalResistantMode` /
+  `setRemovalResistantMode` (`platform_core.rs` dispatch + `native/protocol/schema.json` +
+  TS `protocol.ts`); mock arms; store action; Windows-only Settings.tsx toggle card
+  (arming confirm on enable, `KEY_REQUIRED` error mapping).
+- Setter `set_removal_resistant_mode`: **disabling is key-gated** (paired USB key physically
+  present); enabling is free. No LOCKED check — this hardens service *survival*, not
+  enforcement.
+- New `native/windows/src/harden.rs` (~690 lines): `apply` / `undo` / `is_hardened` /
+  `secure_boot_status` — service DACL (programmatic, not SDDL), SafeBoot keys, start-type
+  re-assert, one-time DACL backup, marker file, Secure Boot diagnostic (logged once).
+- Self-heal: 60s tokio task in `service.rs::serve()` — mode on → idempotent `apply()` every
+  cycle; mode off + marker lingering → `undo()`.
+- svcctl: `guard-uninstall` also exits 10 when the mode is on and no key is present;
+  `uninstall()` reverts the mode over IPC (as LocalSystem) *before* stop/delete; NSIS exit-10
+  message updated to mention the key requirement.
+
+Deferred / not in v1: file ACL hardening (breaks electron-updater auto-update), two-component
+watchdog (partially present already), tamper detection + backend reporting, WFP-rule
+self-healing.
+
+Verification so far: `cargo check` clean for `talysman_common` (incl. engine) and
+`talysman_linux`; every edited Rust file parse-checks clean (syn 2); `tsc --build` clean for
+the whole workspace incl. `apps/desktop`. The `talysman` (windows) crate cannot be compiled on
+this machine (no Windows target installed) — on a Windows box run
+`cargo test --manifest-path native/windows/Cargo.toml` and the manual VM matrix in §9.
 
 ---
 
@@ -129,7 +158,7 @@ campaign) remains. This matches the architecture doc's existing threat-model sta
 | `apps/desktop/src/renderer/lib/bridge.ts` | renderer↔main IPC |
 | `snorlax-architecture.md` §2, §9 | threat model + uninstall protection reference |
 
-## 8. Next steps (concrete, in order)
+## 8. Next steps (concrete, in order) — ALL DONE, see Status
 
 1. Add `removal_resistant_mode: bool` (serde `#[serde(default)]`, default false) to `PersistentState`.
 2. Add `getRemovalResistantMode`/`setRemovalResistantMode` RPC arms in `platform_core.rs`
@@ -152,3 +181,43 @@ campaign) remains. This matches the architecture doc's existing threat-model sta
   the service, which keeps its own rights).
 - Self-heal racing with the uninstaller: uninstall must set a flag/stop self-heal before deleting.
 - Don't fight Windows servicing/updates: DACL on the *service*, not on SCM.
+
+## 10. Implementation decisions (final — supersede the earlier wording above)
+
+1. **Disabling is key-gated** — supersedes §8 step 2's "disabling free too" and the §5
+   framing. A free toggle-off would let an admin disable + uninstall in two steps, defeating
+   the mode. Disabling requires the paired USB key physically present (same gate class as
+   Strict Mode), enforced in the setter via `verified_key()`; the extended uninstall guard
+   mirrors it (exit 10 when mode on && no key, regardless of focus state).
+2. **DACL built programmatically, not via SDDL** — supersedes §9's "SDDL string must be
+   exactly right" risk. `harden.rs` builds the ACL with `InitializeAcl` /
+   `AddAccessDeniedAce` / `AddAccessAllowedAce` and explicit ACCESS_MASK constants, converts
+   with `MakeSelfRelativeSD`, and applies with `SetServiceObjectSecurity`. The deny ACE for
+   Administrators (S-1-5-32-544) covers STOP / PAUSE-CONTINUE / CHANGE_CONFIG / DELETE /
+   WRITE_DAC / WRITE_OWNER / QUERY_CONFIG (mask `0x000D0063`) and is **prepended** to a
+   verbatim copy of the original DACL, so every existing allow is preserved and the deny
+   sorts first. START + QUERY_STATUS stay allowed so the elevated svcctl can still
+   start/observe the service.
+3. **Reversibility mechanics** — the first harden backs up the original self-relative SD to
+   `%PROGRAMDATA%\Talysman\service-dacl.bak` (written once, never overwritten). `undo()`
+   restores it; if the backup is missing/corrupt it falls back to a constructed
+   SYSTEM+Administrators-full default (the SCM's own default shape), so the service
+   registration can never be bricked. SafeBoot keys removed; `harden.marker` removed.
+   `undo()` is idempotent and safe when hardening was never applied.
+4. **Self-heal scope** — re-asserts DACL + start type + SafeBoot keys only. NOT WFP/firewall
+   rules (focus transitions already re-assert those; the harden loop must not fight them) and
+   NOT file ACLs (deferred — see Status). Idempotence guard: the DACL rebuild is skipped when
+   the DACL already leads with the BA deny ACE, preventing duplicate-ACE stacking across 60s
+   ticks. Intent (the settings flag) vs actual (the marker file) are reconciled each tick.
+5. **Hardening is applied by the service (LocalSystem) via the IPC setter**, not by svcctl —
+   svcctl runs as an elevated admin and would lack WRITE_DAC under the hardened DACL; the
+   named pipe (served by LocalSystem) is the escape hatch. Uninstall order: guard → IPC
+   revert → stop → delete. If the service is unreachable the revert is skipped with a warning
+   (a previously hardened DACL may then block the delete — the honest ceiling for a
+   force-killed service).
+6. **Secure Boot is diagnostic only** — `GetFirmwareType` (UEFI vs BIOS) + a one-shot
+   `Confirm-SecureBootUEFI` PowerShell probe, logged once per process. Off is logged as a
+   tamper signal; Unknown is never treated as tampered (no false lockouts). No backend
+   reporting in v1.
+7. **Setting placement** — the flag lives in `Settings` (`platform_state.rs`), so it persists
+   across restarts and rides the existing `settingsChanged` emit; no separate persistence.

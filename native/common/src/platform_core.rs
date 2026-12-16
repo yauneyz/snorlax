@@ -232,12 +232,18 @@ impl Core {
         self.emit("confirmChanged", json!({ "confirm": self.confirm }));
     }
 
-    fn save(&mut self) {
+    fn try_save(&mut self) -> Result<(), RpcError> {
         self.state.engine = Some(self.engine.state.clone());
-        if let Err(e) = self.state.save() {
-            tracing::error!("state save failed: {e}");
-        }
+        let result = self.state.save();
         self.state.engine = None;
+        result.map_err(|e| {
+            tracing::error!("state save failed: {e}");
+            RpcError::new(err::INTERNAL, "Could not save your settings. Check disk access and retry.")
+        })
+    }
+
+    fn save(&mut self) {
+        let _ = self.try_save();
     }
 
     fn persist_state(&mut self) {
@@ -462,6 +468,61 @@ impl Core {
             json!({ "settings": self.state.settings.clone() }),
         );
         tracing::info!("browser handshake set to {enabled}");
+        Ok(())
+    }
+
+    fn set_removal_resistant_mode(&mut self, enabled: bool) -> Result<(), RpcError> {
+        #[cfg(all(windows, not(test)))]
+        if !enabled {
+            // A pending cleanup already has authorization. It must remain retryable.
+            if self.state.settings.removal_resistant_mode && self.verified_key().is_none() {
+                return Err(RpcError::new(err::KEY_REQUIRED, "Insert your paired key to turn this off."));
+            }
+            let _guard = crate::harden::TRANSITION.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.state.settings.removal_resistant_mode
+                && !self.state.settings.removal_recovery_pending
+                && !crate::harden::is_hardened()
+            {
+                return Ok(());
+            }
+            self.state.settings.removal_resistant_mode = false;
+            self.state.settings.removal_recovery_pending = true;
+            let result = (|| {
+                self.try_save()?;
+                crate::harden::undo().map_err(|e| {
+                    tracing::error!("Windows cleanup failed: {e:#}");
+                    RpcError::new(err::INTERNAL, "Windows cleanup is incomplete. Retry cleanup or contact support.")
+                })?;
+                self.state.settings.removal_recovery_pending = false;
+                self.try_save()
+            })();
+            self.state.settings.removal_recovery_pending = result.is_err();
+            self.emit("settingsChanged", json!({ "settings": self.state.settings.clone() }));
+            return result;
+        }
+        if enabled && self.state.settings.removal_recovery_pending {
+            return Err(RpcError::new(err::INTERNAL, "Finish Windows cleanup first."));
+        }
+        if self.state.settings.removal_resistant_mode == enabled {
+            return Ok(());
+        }
+        if !enabled && self.verified_key().is_none() {
+            return Err(RpcError::new(
+                err::KEY_REQUIRED,
+                "Insert your paired key to turn Removal-Resistant Mode off.",
+            ));
+        }
+        self.state.settings.removal_resistant_mode = enabled;
+        self.persist_state();
+        #[cfg(all(windows, not(test)))]
+        if let Err(e) = crate::harden::apply() {
+            tracing::error!("removal-resistant hardening apply failed: {e}");
+        }
+        self.emit(
+            "settingsChanged",
+            json!({ "settings": self.state.settings.clone() }),
+        );
+        tracing::info!("removal-resistant mode set to {enabled}");
         Ok(())
     }
 
@@ -895,6 +956,17 @@ impl Core {
                     .and_then(|v| v.as_bool())
                     .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
                 self.set_browser_handshake(enabled)?;
+                Ok(ok())
+            }
+            "getRemovalResistantMode" => {
+                Ok(json!({ "enabled": self.state.settings.removal_resistant_mode }))
+            }
+            "setRemovalResistantMode" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
+                self.set_removal_resistant_mode(enabled)?;
                 Ok(ok())
             }
             "setTrayIconEnabled" => {

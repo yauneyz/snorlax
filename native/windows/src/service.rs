@@ -17,6 +17,10 @@ use crate::state::PersistentState;
 
 const PRESENCE_POLL: Duration = Duration::from_secs(3);
 
+/// Removal-Resistant Mode self-heal cadence: while the mode is on, hardening is re-asserted
+/// (idempotently) this often; off + marker lingering triggers an undo.
+const HARDEN_REASSERT: Duration = Duration::from_secs(60);
+
 async fn wait_for_state_change(events: &mut broadcast::Receiver<Value>) {
     loop {
         match events.recv().await {
@@ -120,6 +124,46 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
                     _ = sd.changed() => { if *sd.borrow() { break; } }
                     _ = tokio::time::sleep(PRESENCE_POLL) => {}
                     _ = wait_for_state_change(&mut events) => {}
+                }
+            }
+        });
+    }
+
+    // Removal-Resistant Mode self-heal: while the mode is on, re-assert hardening every cycle
+    // (idempotent — service DACL, start type, SafeBoot keys); if the mode is off but the harden
+    // marker lingers (a half-failed apply, or an out-of-band state edit), undo it. The IPC setter
+    // applies/undoes immediately; this loop is the safety net.
+    {
+        let core = core.clone();
+        let mut sd = shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                // Read the intent into a local and drop the guard before the harden calls — they
+                // spawn subprocesses (reg.exe, occasionally PowerShell) and must not run while
+                // holding the Core lock.
+                // Acquire in the same order as disable. Never queue stale work behind cleanup.
+                let result = {
+                    let state = core.lock().await;
+                    let mode_on = state.state.settings.removal_resistant_mode;
+                    let pending = state.state.settings.removal_recovery_pending;
+                    let transition = crate::harden::TRANSITION.try_lock();
+                    drop(state);
+                    if pending || transition.is_err() {
+                        Ok(())
+                    } else if mode_on {
+                        crate::harden::apply()
+                    } else if crate::harden::is_hardened() {
+                        crate::harden::undo()
+                    } else {
+                        Ok(())
+                    }
+                };
+                if let Err(e) = result {
+                    tracing::warn!("removal-resistant self-heal failed: {e:#}");
+                }
+                tokio::select! {
+                    _ = sd.changed() => { if *sd.borrow() { break; } }
+                    _ = tokio::time::sleep(HARDEN_REASSERT) => {}
                 }
             }
         });

@@ -54,6 +54,10 @@ export interface Settings {
    * turning this off never loosens anything. Never key-gated. Default off.
    */
   regexDomainPatternsEnabled: boolean;
+  /** Windows-only opt-in. Check removalRecoveryPending before displaying Off. */
+  removalResistantMode: boolean;
+  /** Older services omit this field. */
+  removalRecoveryPending?: boolean;
 }
 
 /** The "are you sure?" prompt's text when the user hasn't written their own. */
@@ -70,4 +74,5 @@ export const DEFAULT_SETTINGS: Settings = {
   confirmWhenOffEnabled: false,
   confirmMessage: '',
   regexDomainPatternsEnabled: false,
+  removalResistantMode: false,
 };

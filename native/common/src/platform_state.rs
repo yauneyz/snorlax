@@ -127,6 +127,15 @@ impl PersistentState {
         }
     }
 
+    fn recover_backup(mut state: Self) -> Self {
+        // A backup can predate the user's decision to turn resistance off.
+        if state.settings.removal_resistant_mode {
+            state.settings.removal_resistant_mode = false;
+            state.settings.removal_recovery_pending = cfg!(windows);
+        }
+        state
+    }
+
     pub fn load() -> PersistentState {
         let primary_bytes = fs::read(paths::state_file()).ok();
         let primary = primary_bytes
@@ -145,7 +154,7 @@ impl PersistentState {
                 match backup {
                     Some(state) => {
                         tracing::warn!("state: recovered from state.json.bak");
-                        state
+                        Self::recover_backup(state)
                     }
                     None => PersistentState::default(),
                 }
@@ -297,6 +306,29 @@ impl PersistentState {
 mod migration_tests {
     use super::*;
     use crate::model::{RuleAction, DEFAULT_PROFILE_ID};
+
+    #[test]
+    fn fallback_cannot_restore_revoked_consent() {
+        let mut state = PersistentState::default();
+        assert!(!state.settings.removal_resistant_mode);
+        assert!(!state.settings.removal_recovery_pending);
+        state.settings.removal_resistant_mode = true;
+        state.settings.browser_handshake_enabled = true;
+        let recovered = PersistentState::recover_backup(state);
+        assert!(!recovered.settings.removal_resistant_mode);
+        assert_eq!(recovered.settings.removal_recovery_pending, cfg!(windows));
+        assert!(recovered.settings.browser_handshake_enabled);
+    }
+
+    #[test]
+    fn cleanup_status_survives_save_and_fallback() {
+        let mut state = PersistentState::default();
+        state.settings.removal_recovery_pending = true;
+        let saved = serde_json::to_vec(&state).unwrap();
+        let recovered = PersistentState::recover_backup(serde_json::from_slice(&saved).unwrap());
+        assert!(recovered.settings.removal_recovery_pending);
+        assert!(!recovered.settings.removal_resistant_mode);
+    }
 
     fn now() -> LocalNow {
         LocalNow::new(1_790_000_000_000, 0)

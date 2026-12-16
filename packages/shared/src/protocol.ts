@@ -136,6 +136,14 @@ export interface RequestMap {
    * LOCKED.
    */
   setBrowserHandshake: { params: { enabled: boolean }; result: Ok };
+  /** Current Removal-Resistant Mode state (Windows hardening; false on other platforms). */
+  getRemovalResistantMode: { params: void; result: { enabled: boolean } };
+  /**
+   * Toggle Removal-Resistant Mode. Enabling is free (opt-in); **disabling** is key-gated like
+   * Strict Mode and may fail KEY_REQUIRED. On Windows, enabling applies and disabling reverts the
+   * OS-level hardening (service DACL, SafeBoot keys) — see `removal-resistant-mode.md`.
+   */
+  setRemovalResistantMode: { params: { enabled: boolean }; result: Ok };
   /**
    * Toggle the system tray icon. Purely cosmetic — never key-gated, unlike the other settings
    * above. The daemon-linked tray helper binaries (one per platform under native/) are the ones

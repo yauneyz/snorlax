@@ -56,6 +56,9 @@ export function Settings() {
   const setStreakBadgeEnabled = useFocusStore((s) => s.setStreakBadgeEnabled);
   const regexEnabled = useFocusStore((s) => s.settings.regexDomainPatternsEnabled);
   const setRegexEnabled = useFocusStore((s) => s.setRegexDomainPatternsEnabled);
+  const removalResistantEnabled = useFocusStore((s) => s.settings.removalResistantMode);
+  const recoveryPending = useFocusStore((s) => s.settings.removalRecoveryPending);
+  const setRemovalResistantMode = useFocusStore((s) => s.setRemovalResistantMode);
   const confirmEnabled = useFocusStore((s) => s.settings.confirmWhenOffEnabled);
   const confirmMessage = useFocusStore((s) => s.settings.confirmMessage);
   const setConfirmWhenOff = useFocusStore((s) => s.setConfirmWhenOff);
@@ -88,6 +91,8 @@ export function Settings() {
   const [streakError, setStreakError] = useState<string | null>(null);
   const [regexBusy, setRegexBusy] = useState(false);
   const [regexError, setRegexError] = useState<string | null>(null);
+  const [removalBusy, setRemovalBusy] = useState(false);
+  const [removalError, setRemovalError] = useState<string | null>(null);
   const [trayBusy, setTrayBusy] = useState(false);
   const [trayError, setTrayError] = useState<string | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -179,6 +184,32 @@ export function Settings() {
       }
     } finally {
       setHandshakeBusy(false);
+    }
+  }
+
+  async function toggleRemovalResistant() {
+    // Turning this on is a system-level change; turning it off always needs the key (the service
+    // re-checks), so the button stays disabled without one.
+    if (!removalResistantEnabled && !recoveryPending) {
+      const ok = await confirmArming([
+        'Hardens the Talysman service against admin removal',
+        'Keeps Talysman running in Safe Mode',
+      ]);
+      if (!ok) return;
+    }
+    setRemovalBusy(true);
+    setRemovalError(null);
+    try {
+      await setRemovalResistantMode(!removalResistantEnabled && !recoveryPending);
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code === 'KEY_REQUIRED') {
+        setRemovalError('Insert your paired USB key to turn this off.');
+      } else {
+        setRemovalError((e as Error).message);
+      }
+    } finally {
+      setRemovalBusy(false);
     }
   }
 
@@ -428,6 +459,48 @@ export function Settings() {
           {handshakeError && <p className="text-body text-warn">{handshakeError}</p>}
         </div>
       </Card>
+
+      {platform === 'win32' && (
+        <Card>
+          <CardTitle hint="Opt-in. Off by default — nothing changes on your system unless you turn this on.">
+            Removal-Resistant Mode
+          </CardTitle>
+          <div className="flex flex-col gap-3 text-body text-slate-300">
+            <p className="text-slate-400">
+              Protects the Talysman background service from being stopped, disabled, or removed
+              with an admin account — <code>sc stop</code>, services.msc, and the uninstaller all
+              stop working while this is on.
+            </p>
+            <p className="text-slate-400">
+              Talysman also keeps running in Safe Mode, so booting into Safe Mode is not an escape
+              either.
+            </p>
+            <p className="text-slate-400">
+              Insert your paired USB key to turn this off. If Windows cleanup fails, you can
+              retry it here. Contact support if the problem persists.
+            </p>
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-medium text-slate-200">
+                Status:{' '}
+                <Badge tone={removalResistantEnabled ? 'ok' : 'neutral'}>
+                  {recoveryPending ? 'Cleanup incomplete' : removalResistantEnabled ? 'On' : 'Off'}
+                </Badge>
+              </span>
+              <Button
+                variant={removalResistantEnabled ? 'ghost' : 'primary'}
+                disabled={removalBusy || (removalResistantEnabled && !keyPresent)}
+                onClick={() => toggleRemovalResistant()}
+              >
+                {recoveryPending ? 'Retry cleanup' : removalResistantEnabled ? 'Turn off' : 'Turn on'}
+              </Button>
+            </div>
+            {removalResistantEnabled && !keyPresent && (
+              <p className="text-caption text-slate-500">Insert your paired USB key to turn this off.</p>
+            )}
+            {removalError && <p className="text-body text-warn">{removalError}</p>}
+          </div>
+        </Card>
+      )}
 
       <Card>
         <CardTitle hint="Only while focus mode is off. With focus on, blocked sites stay blocked.">

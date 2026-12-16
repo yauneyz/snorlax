@@ -169,10 +169,78 @@ fn start_if_needed(service: &windows_service::service::Service) -> Result<()> {
     Ok(())
 }
 
+/// Ask the running service to disable Removal-Resistant Mode over IPC. The service runs as
+/// LocalSystem and is the only identity that can undo the hardened service DACL, so the revert
+/// must go through the pipe rather than svcctl touching the SCM itself. The setter is
+/// key-gated; the guard above already ensured a key is present when the mode is on.
+/// Returns Ok(true) when the service confirmed the revert, Ok(false) when it is unreachable
+/// (nothing to revert over IPC — a hardened DACL left by a previous run may still block the
+/// delete below, which will then surface as an error).
+async fn revert_removal_resistant_mode() -> Result<bool> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    let path = pipe_path(PIPE_BASE_PROD);
+    let client = match ClientOptions::new().open(&path) {
+        Ok(client) => client,
+        Err(_) => return Ok(false), // service not running → nothing to revert over IPC
+    };
+    let (reader, mut writer) = tokio::io::split(client);
+
+    writer
+        .write_all(
+            b"{\"kind\":\"request\",\"id\":2,\"method\":\"setRemovalResistantMode\",\"params\":{\"enabled\":false}}\n",
+        )
+        .await?;
+
+    let mut lines = BufReader::new(reader).lines();
+    while let Some(line) = lines.next_line().await? {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if v.get("kind").and_then(|k| k.as_str()) == Some("response") {
+                if v.get("ok").and_then(|k| k.as_bool()) == Some(true) {
+                    return Ok(true);
+                }
+                let code = v["code"].as_str().unwrap_or("?");
+                let message = v["message"].as_str().unwrap_or("unknown error");
+                anyhow::bail!(
+                    "service refused to disable Removal-Resistant Mode ({code}): {message}"
+                );
+            }
+        }
+    }
+    anyhow::bail!(
+        "service closed the connection during the Removal-Resistant Mode revert"
+    )
+}
+
 fn uninstall() -> Result<()> {
     // Keep the standalone controller as safe as the NSIS path. The uninstaller runs this check
     // first to provide a tailored message, but administrators may also invoke svcctl directly.
     guard_uninstall()?;
+
+    // Undo Removal-Resistant Mode before touching the SCM: while the hardened DACL is in
+    // place, an elevated admin lacks STOP/DELETE on the service and the stop/delete below
+    // would fail with ACCESS_DENIED. The service performs the revert over IPC (LocalSystem).
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("create Removal-Resistant Mode revert runtime")?;
+        match runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(15), revert_removal_resistant_mode())
+                .await
+                .context("Windows cleanup timed out. Check recovery status before retrying uninstall.")?
+        }) {
+            Ok(true) => println!("Removal-Resistant Mode disabled; service DACL restored."),
+            Ok(false) => println!(
+                "warning: service not reachable; cannot revert Removal-Resistant Mode over IPC \
+                 (a previously hardened service DACL may block the delete below)."
+            ),
+            Err(e) => {
+                return Err(e.context("disable Removal-Resistant Mode before uninstall"));
+            }
+        }
+    }
 
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
     let service = match manager.open_service(
@@ -259,7 +327,11 @@ fn status() -> Result<()> {
     Ok(())
 }
 
-/// Exit 10 if focus is active AND no paired key is present (so the NSIS uninstaller can abort).
+/// Exit 10 if the paired key is missing while focus is active OR Removal-Resistant Mode is on
+/// (so the NSIS uninstaller can abort). The mode check matters because uninstall must first
+/// revert the hardened service DACL over IPC, and that revert is key-gated — without the key
+/// there is no way to restore the DACL, so stopping here gives the user a tailored message
+/// instead of a raw ACCESS_DENIED later.
 /// If the service can't be reached, allow uninstall (exit 0). A connected but unresponsive
 /// service fails closed after five seconds instead of hanging the uninstaller indefinitely.
 async fn query_uninstall_guard() -> Result<()> {
@@ -284,8 +356,14 @@ async fn query_uninstall_guard() -> Result<()> {
                 let r = &v["result"];
                 let focus = r["focusActive"].as_bool().unwrap_or(false);
                 let key = r["keyPresent"].as_bool().unwrap_or(false);
-                if focus && !key {
-                    eprintln!("uninstall blocked: focus active and no key present");
+                let removal_mode = r["settings"]["removalResistantMode"]
+                    .as_bool()
+                    .unwrap_or(false);
+                if !key && (focus || removal_mode) {
+                    eprintln!(
+                        "uninstall blocked: no paired key present while focus is active \
+                         and/or Removal-Resistant Mode is on"
+                    );
                     std::process::exit(10);
                 }
                 return Ok(());

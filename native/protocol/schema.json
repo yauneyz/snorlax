@@ -184,6 +184,23 @@
         "LOCKED"
       ]
     },
+    "getRemovalResistantMode": {
+      "params": null,
+      "result": {
+        "enabled": "boolean"
+      }
+    },
+    "setRemovalResistantMode": {
+      "params": {
+        "enabled": "boolean"
+      },
+      "result": {
+        "ok": true
+      },
+      "errors": [
+        "KEY_REQUIRED"
+      ]
+    },
     "setTrayIconEnabled": {
       "params": {
         "enabled": "boolean"
