@@ -81,9 +81,9 @@ describe('release command boundaries', () => {
 });
 
 describe('macOS release credentials', () => {
-  const root = '/repo';
-  const p12 = `/repo/${DEFAULT_APPLE_CERTIFICATE_PATH}`;
-  const p8 = '/repo/local-credentials/apple/AuthKey_TEST.p8';
+  const root = resolve('/repo');
+  const p12 = resolve(root, DEFAULT_APPLE_CERTIFICATE_PATH);
+  const p8 = resolve(root, 'local-credentials/apple/AuthKey_TEST.p8');
   const pathExists = (path: string) => path === p12 || path === p8;
 
   it('uses the ignored local p12 and .credentials values for a manual release', () => {
