@@ -14,7 +14,7 @@ import { productFeaturesForEnvironment } from '@talysman/product';
 import { devSimulateExtension, openExternal, request } from '../lib/bridge.js';
 import { useIgnoredDrives } from '../lib/ignoredDrives.js';
 import { useFocusStore } from '../store/useFocusStore.js';
-import { saveProfile } from '../lib/engine.js';
+import { blocksInternet, runCommand, saveProfile } from '../lib/engine.js';
 import { cx } from '../lib/utils.js';
 import { TalysmanMark } from './TalysmanMark.js';
 
@@ -172,7 +172,11 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      if (raiseShield) await request('enableFocus', { reason: 'first run' });
+      if (raiseShield && profile && blocksInternet(profile.config.policy)) {
+        await runCommand({ type: 'setLatch', profileId: profile.id, on: true });
+      } else if (raiseShield) {
+        await request('enableFocus', { reason: 'first run' });
+      }
       await finishOnboarding();
       onDone();
     } catch (e) {

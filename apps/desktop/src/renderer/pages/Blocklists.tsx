@@ -481,8 +481,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
   const [openSection, setOpenSection] = useState<SectionId | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
-  // "Block everything" empties the allow list, so with sites on it the button asks once first.
-  const [confirmBlockAll, setConfirmBlockAll] = useState(false);
   const [appName, setAppName] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerLoading, setPickerLoading] = useState(false);
@@ -653,7 +651,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
 
   const toggleSection = (id: SectionId) => {
     setOpenSection((current) => (current === id ? null : id));
-    setConfirmBlockAll(false);
   };
 
   /** The hard-blocks switch: what happens to a site that's on neither list. */
@@ -677,9 +674,7 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
   }
 
   /** The whole internet, off. Keeps the block list (it's moot, and useful again later). */
-  function blockEverything(confirmed = false) {
-    if (policy.allowedDomains.length > 0 && !confirmed) return setConfirmBlockAll(true);
-    setConfirmBlockAll(false);
+  function blockEverything() {
     return save({
       ...policy,
       blockedDomains: SMART_FILTERING_ENABLED ? policy.blockedDomains : [],
@@ -951,7 +946,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
                     const choose = () => {
                       if (renaming) return;
                       setSelectedId(p.id);
-                      setConfirmBlockAll(false);
                       setMenuOpen(false);
                     };
                     return (
@@ -1228,7 +1222,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
                   aria-checked={on}
                   onClick={() => {
                     if (on && !(mode === 'allow' && unlisted === 'judge')) return;
-                    setConfirmBlockAll(false);
                     if (mode === 'internet') void blockEverything();
                     else void setUnlisted(mode);
                   }}
@@ -1253,26 +1246,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
                   ? 'Listed sites are blocked. The AI filter checks everything else.'
                   : 'Listed sites are blocked. Everything else is allowed.'}
           </p>
-          {confirmBlockAll && (
-            <div className="mt-3 rounded-lg border border-white/[0.10] p-3">
-              <p className="text-caption text-slate-300">
-                Block the internet and clear {plural(policy.allowedDomains.length, 'allowed site')}?
-              </p>
-              <div className="mt-2 flex gap-2">
-                <Button
-                  variant="ghost"
-                  onClick={() => setConfirmBlockAll(false)}
-                  className="px-3 py-1.5"
-                >
-                  Cancel
-                </Button>
-                <Button onClick={() => void blockEverything(true)} className="px-3 py-1.5">
-                  Confirm
-                </Button>
-              </div>
-            </div>
-          )}
-
           <InlineFeedback feedback={feedback.hard} />
 
           <div className="mt-4 grid gap-5">
