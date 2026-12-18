@@ -57,7 +57,8 @@ const SMART_FILTERING_ENABLED = productFeaturesForEnvironment(
 /** Page-level indicators follow the desktop app's signal color; profile colours stay in the switcher. */
 const BLOCKLIST_SIGNAL = desktopPaletteColor('signal');
 
-type FeedbackTarget = SectionId | 'profile' | 'blocked' | 'allowed' | 'picker';
+type DomainTarget = 'blocked' | 'allowed' | 'exceptions';
+type FeedbackTarget = SectionId | 'profile' | DomainTarget | 'picker';
 type Feedback = { message: string; error: boolean };
 
 function InlineFeedback({ feedback }: { feedback?: Feedback }) {
@@ -192,8 +193,8 @@ function EntryChip({
 }
 
 /** A website chip, with covered sibling hosts available on hover. */
-function DomainChip({ d, onRemove }: { d: string; onRemove: (d: string) => void }) {
-  const siblings = isDomainPattern(d) ? [] : siblingsFor(d);
+function DomainChip({ d, onRemove, includeSiblings }: { d: string; onRemove: (d: string) => void; includeSiblings: boolean }) {
+  const siblings = !includeSiblings || isDomainPattern(d) ? [] : siblingsFor(d);
   const detail = isRegexDomainPattern(d)
     ? 'Regular expression, matched against each website address'
     : isDomainPattern(d)
@@ -233,6 +234,7 @@ function DomainListEditor({
   hint,
   placeholder,
   domains,
+  includeSiblings = true,
   onAdd,
   onAddMany,
   onRemove,
@@ -245,6 +247,7 @@ function DomainListEditor({
   hint: string;
   placeholder: string;
   domains: string[];
+  includeSiblings?: boolean;
   onAdd: (d: string) => Promise<boolean>;
   onAddMany: (domains: string[]) => Promise<boolean>;
   onRemove: (d: string) => void;
@@ -429,7 +432,7 @@ function DomainListEditor({
 
       <div className="mt-3 flex max-h-[280px] flex-wrap items-start gap-1.5 overflow-y-auto">
         {filtered.map((d) => (
-          <DomainChip key={d} d={d} onRemove={onRemove} />
+          <DomainChip key={d} d={d} onRemove={onRemove} includeSiblings={includeSiblings} />
         ))}
         {filtered.length === 0 && (
           <p className="py-1 text-caption text-slate-500">
@@ -683,15 +686,27 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     });
   }
 
-  async function addDomain(domain: string, target: 'blocked' | 'allowed') {
+  const premadeExceptions = policy.premadeExceptions ?? [];
+  function domainEditor(target: DomainTarget) {
+    if (target === 'exceptions') {
+      return { domains: premadeExceptions, max: null, full: false, options: { plainOnly: true } };
+    }
     const blocked = target === 'blocked';
-    const domains = blocked ? policy.blockedDomains : policy.allowedDomains;
-    const max = blocked ? maxBlocked : maxAllowed;
-    if (blocked ? blockedLimitReached : allowedLimitReached) {
+    return {
+      domains: blocked ? policy.blockedDomains : policy.allowedDomains,
+      max: blocked ? maxBlocked : maxAllowed,
+      full: blocked ? blockedLimitReached : allowedLimitReached,
+      options: { allowRegex: regexEnabled },
+    };
+  }
+
+  async function addDomain(domain: string, target: DomainTarget) {
+    const { domains, max, full, options } = domainEditor(target);
+    if (full) {
       setFeedback(target, `Free supports up to ${max} ${target} websites.`);
       return false;
     }
-    const normalized = normalizeDomain(domain, { allowRegex: regexEnabled });
+    const normalized = normalizeDomain(domain, options);
     if ('error' in normalized) {
       setFeedback(target, `Cannot add “${domain}”: ${normalized.error}.`);
       return false;
@@ -703,7 +718,8 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     return saveDomainList([...domains, normalized.domain], target);
   }
 
-  function saveDomainList(domains: string[], target: 'blocked' | 'allowed') {
+  function saveDomainList(domains: string[], target: DomainTarget) {
+    if (target === 'exceptions') return save({ ...policy, premadeExceptions: domains }, target);
     return save(
       {
         ...policy,
@@ -716,15 +732,11 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     );
   }
 
-  async function addManyDomains(raw: string[], target: 'blocked' | 'allowed') {
-    const blocked = target === 'blocked';
-    const domains = blocked ? policy.blockedDomains : policy.allowedDomains;
-    const max = blocked ? maxBlocked : maxAllowed;
-    const count = blocked ? blockedEntryCount : domains.length;
+  async function addManyDomains(raw: string[], target: DomainTarget) {
+    const { domains, max, options } = domainEditor(target);
+    const count = target === 'blocked' ? blockedEntryCount : domains.length;
     const room = max === null ? Infinity : Math.max(0, max - count);
-    const { additions, duplicates, overLimit, invalid, rejected } = prepareDomainPaste(raw, domains, room, {
-      allowRegex: regexEnabled,
-    });
+    const { additions, duplicates, overLimit, invalid, rejected } = prepareDomainPaste(raw, domains, room, options);
     setFeedback(target, null);
     if (additions.length > 0 && !(await saveDomainList([...domains, ...additions], target)))
       return false;
@@ -1368,6 +1380,24 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
               );
             })}
           </div>
+          {!premadeListsLocked && (
+            <div className="mt-4 border-t border-slate-800 pt-4">
+              <DomainListEditor
+                title="Exceptions"
+                hint="These domains and their subdomains skip all premade lists in this profile. Your other blocking rules still apply."
+                placeholder="example.com"
+                domains={premadeExceptions}
+                includeSiblings={false}
+                onAdd={(domain) => addDomain(domain, 'exceptions')}
+                onAddMany={(domains) => addManyDomains(domains, 'exceptions')}
+                onRemove={(domain) => saveDomainList(premadeExceptions.filter((d) => d !== domain), 'exceptions')}
+                max={null}
+                limitReached={false}
+                onUpgrade={onUpgrade}
+                feedback={feedback.exceptions}
+              />
+            </div>
+          )}
           {premadeListsLocked && (
             <Button onClick={onUpgrade} className="mt-3 px-4 py-1.5 text-caption">
               Upgrade to Pro

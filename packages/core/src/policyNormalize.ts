@@ -131,6 +131,7 @@ function toAsciiHost(host: string): string {
 export interface NormalizeDomainOptions {
   /** Accept `/…/` regular expressions (the Settings opt-in). Policies already holding one keep it. */
   allowRegex?: boolean;
+  plainOnly?: boolean;
 }
 
 /** Normalize a single domain, wildcard, or regex entry. Returns an error reason if invalid. */
@@ -142,6 +143,7 @@ export function normalizeDomain(
   if (!raw) return { error: 'empty' };
 
   if (isRegexDomainPattern(raw)) {
+    if (options.plainOnly) return { error: 'enter a domain without patterns' };
     if (!options.allowRegex) return { error: 'regex entries are off (turn them on in Settings)' };
     return normalizeRegex(raw);
   }
@@ -156,6 +158,7 @@ export function normalizeDomain(
   if (!host) return { error: 'no host' };
 
   if (host.includes('*')) {
+    if (options.plainOnly) return { error: 'enter a domain without patterns' };
     const glob = normalizeGlob(host);
     return 'error' in glob ? glob : { domain: leadingWildcard ? `*.${glob.domain}` : glob.domain };
   }
@@ -167,7 +170,7 @@ export function normalizeDomain(
     if (!LABEL_RE.test(label)) return { error: `invalid label "${label}"` };
   }
 
-  return { domain: leadingWildcard ? `*.${host}` : host };
+  return { domain: leadingWildcard && !options.plainOnly ? `*.${host}` : host };
 }
 
 function normalizeApp(app: AppRef): AppRef | null {
@@ -188,12 +191,13 @@ function normalizeApp(app: AppRef): AppRef | null {
 function normalizeDomainList(
   input: string[] | undefined,
   rejected: NormalizedPolicy['rejected'],
+  options: NormalizeDomainOptions = { allowRegex: true },
 ): string[] {
   const seen = new Set<string>();
   const domains: string[] = [];
   for (const d of input ?? []) {
     // Stored entries were validated when authored, so a regex survives the setting being off.
-    const res = normalizeDomain(d, { allowRegex: true });
+    const res = normalizeDomain(d, options);
     if ('error' in res) {
       rejected.push({ value: d, reason: res.error });
       continue;
@@ -369,6 +373,7 @@ export function normalizePolicy(input: Policy | (Partial<Policy> & LegacyPolicyF
 
   const apps = normalizeApps(policy.apps, rejected);
   const enabledPremadeLists = normalizePremadeLists(policy.enabledPremadeLists, rejected);
+  const premadeExceptions = normalizeDomainList(policy.premadeExceptions, rejected, { plainOnly: true });
   const sites = normalizeSites(policy.sites, rejected);
 
   return {
@@ -378,6 +383,7 @@ export function normalizePolicy(input: Policy | (Partial<Policy> & LegacyPolicyF
     judge,
     apps,
     enabledPremadeLists,
+    ...(premadeExceptions.length ? { premadeExceptions } : {}),
     sites,
     ...(policy.universalSoftBlock === true ? { universalSoftBlock: true } : {}),
     rejected,

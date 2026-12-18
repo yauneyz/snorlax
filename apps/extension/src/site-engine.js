@@ -31,6 +31,7 @@ import { hostMatchesAnyEntry } from './domain-pattern.js';
  *   allowedDomains: string[],
  *   defaultAction: RuleAction,
  *   enabledPremadeLists?: string[],
+ *   premadeExceptions?: string[],
  *   sites?: Record<string, SiteRuleState>,
  *   judge?: JudgeState|null,
  * }} EngineState

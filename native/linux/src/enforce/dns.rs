@@ -172,6 +172,15 @@ fn dnsmasq_config(policy: &Policy) -> String {
                 .to_ascii_lowercase();
             (!domain.is_empty()).then_some(domain)
         }));
+        // A subdomain exception needs a more specific route under a sinkholed parent.
+        // Never route around an explicit block or a blocking default.
+        for domain in &policy.premade_exceptions {
+            if talysman_common::premade_lists::is_blocked_by_premade(&policy.enabled_premade_lists, domain)
+                && !crate::policy_match::is_host_blocked(policy, domain)
+            {
+                exemptions.insert(domain.clone());
+            }
+        }
         exemptions.extend(policy.site_network_domains());
         exemptions.extend(
             talysman_common::premade_lists::expand_exemptions(&policy.enabled_premade_lists)
@@ -246,6 +255,18 @@ mod tests {
         assert!(config.contains("address=/ebay.com/0.0.0.0"));
         assert!(!config.contains("address=/amazon.com/0.0.0.0"));
         assert!(config.contains("server=/aws.amazon.com/#"));
+    }
+
+    #[test]
+    fn premade_subdomain_exception_respects_explicit_parent_block() {
+        let mut p = Policy::default();
+        p.enabled_premade_lists = vec![talysman_common::policy::PremadeListId::Shopping];
+        p.premade_exceptions = vec!["books.amazon.com".into()];
+        let config = dnsmasq_config(&p);
+        assert!(config.contains("address=/amazon.com/0.0.0.0"));
+        assert!(config.contains("server=/books.amazon.com/#"));
+        p.blocked_domains.push("amazon.com".into());
+        assert!(!dnsmasq_config(&p).contains("server=/books.amazon.com/#"));
     }
 
     #[test]

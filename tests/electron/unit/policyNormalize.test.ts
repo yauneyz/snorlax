@@ -135,6 +135,18 @@ describe('normalizePolicy', () => {
     expect(n.judge).toEqual({ tasks: [{ id: 'task-1', title: 'Researching flights to Japan' }], avoid: [], fallback: 'block' });
   });
 
+  it('keeps normalized premade exceptions separate from explicit blocks and allows', () => {
+    const policy = normalizePolicy({
+      ...EMPTY_POLICY,
+      blockedDomains: ['amazon.com'],
+      premadeExceptions: ['https://Amazon.com/cart', '*.amazon.com', 'shop.*', '/foo/'],
+    });
+    expect(policy.premadeExceptions).toEqual(['amazon.com']);
+    expect(policy.blockedDomains).toEqual(['amazon.com']);
+    expect(policy.allowedDomains).toEqual([]);
+    expect(policy.rejected).toHaveLength(2);
+  });
+
   it('dedupes enabledPremadeLists and rejects unknown ids', () => {
     const policy: Policy = {
       blockedDomains: [],

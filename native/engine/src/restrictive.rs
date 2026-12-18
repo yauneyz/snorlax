@@ -9,7 +9,7 @@
 use crate::model::{BlockMode, OnOff, Pool, ProfileConfig, ScheduleRule};
 use crate::policy::Policy;
 use crate::policy_match::{
-    added_exempting_patterns, domain_base, host_matches, is_at_least_as_restrictive, is_host_blocked, is_plain_domain,
+    added_exempting_patterns, added_premade_exceptions, domain_base, host_matches, is_at_least_as_restrictive, is_host_blocked, is_plain_domain,
     removed_patterns, same_app,
 };
 use crate::schedule::weekly_coverage;
@@ -65,6 +65,9 @@ fn policy_relaxations(prev: &Policy, next: &Policy) -> Vec<String> {
     }
     if prev.judge.is_some() && next.judge.is_none() && prev.uses_judge() {
         out.push("Removes AI filtering".into());
+    }
+    for domain in added_premade_exceptions(prev, next) {
+        out.push(format!("Exempts {domain} from premade lists"));
     }
     for list in &prev.enabled_premade_lists {
         if !next.enabled_premade_lists.contains(list) {

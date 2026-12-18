@@ -156,6 +156,10 @@ pub struct Policy {
     pub apps: Vec<AppRef>,
     /// Built-in bulk blocklist categories the user has toggled on. See `crate::premade_lists`.
     pub enabled_premade_lists: Vec<PremadeListId>,
+    // Domains (including subdomains) skipped only when matching premade lists.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+    pub premade_exceptions: Vec<String>,
     pub sites: BTreeMap<String, SiteRule>,
     // Learn distracting page regions independently of the site catalog.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -190,6 +194,13 @@ impl Policy {
     /// Reject what enforcement would silently ignore: unknown sites or features. Applied to
     /// policies arriving over RPC, never to persisted state.
     pub fn validate(&self) -> Result<(), String> {
+        for domain in &self.premade_exceptions {
+            if !domain.contains('.') || domain.split('.').any(|label| {
+                label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }) {
+                return Err("Premade list exceptions must be plain domains.".into());
+            }
+        }
         for (id, rule) in &self.sites {
             let site = site_catalog::site(id).ok_or_else(|| format!("Unknown site: {id}"))?;
             for feature in rule.features.keys() {
@@ -258,6 +269,8 @@ struct PolicyWire {
     #[serde(default)]
     enabled_premade_lists: Vec<PremadeListId>,
     #[serde(default)]
+    premade_exceptions: Vec<String>,
+    #[serde(default)]
     sites: Option<BTreeMap<String, SiteRule>>,
     #[serde(default)]
     soft_blocked_sites: Vec<String>,
@@ -294,6 +307,7 @@ impl<'de> Deserialize<'de> for Policy {
                 judge: None,
                 apps: wire.apps,
                 enabled_premade_lists: Vec::new(),
+                premade_exceptions: Vec::new(),
                 sites: BTreeMap::new(),
                 universal_soft_block: false,
             });
@@ -325,6 +339,7 @@ impl<'de> Deserialize<'de> for Policy {
             judge,
             apps: wire.apps,
             enabled_premade_lists: wire.enabled_premade_lists,
+            premade_exceptions: wire.premade_exceptions,
             sites,
             universal_soft_block: wire.universal_soft_block,
         })

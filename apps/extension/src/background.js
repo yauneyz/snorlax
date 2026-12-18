@@ -220,6 +220,7 @@ function applyState(frame) {
     allowedDomains: Array.isArray(state.allowedDomains) ? state.allowedDomains : [],
     defaultAction,
     enabledPremadeLists: Array.isArray(state.enabledPremadeLists) ? state.enabledPremadeLists : [],
+    premadeExceptions: Array.isArray(state.premadeExceptions) ? state.premadeExceptions : [],
     sites: sanitizeSites(state.sites),
     universalSoftBlock: state.universalSoftBlock === true,
     judge: sanitizeJudge(state.judge),

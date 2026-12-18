@@ -181,9 +181,8 @@ pub fn is_site_network_host(policy: &Policy, host: &str) -> bool {
 /// 1. `blockedDomains` — hard block.
 /// 2. Site rules — an enabled catalog site's hosts and asset domains pass; the extension enforces
 ///    the site's per-feature rules page by page.
-/// 3. `allowedDomains` — hard allow; also exempts a host from the premade lists, which is the
-///    escape hatch for a user who wants a category blocked except for one site.
-/// 4. `enabledPremadeLists` — block.
+/// 3. `allowedDomains` — hard allow.
+/// 4. `enabledPremadeLists` — block unless a premade exception matches.
 /// 5. `defaultAction` — `judge` lets the page load so the AI judge can read it; its fallback
 ///    applies later, per page (see `platform_core::sweep_expired_judges`), not here.
 pub fn is_host_blocked(policy: &Policy, host: &str) -> bool {
@@ -196,10 +195,27 @@ pub fn is_host_blocked(policy: &Policy, host: &str) -> bool {
     if policy.allowed_domains.iter().any(|p| host_matches(host, p)) {
         return false;
     }
-    if premade_lists::is_blocked_by_premade(&policy.enabled_premade_lists, host) {
+    if premade_blocks_host(policy, host) {
         return true;
     }
     policy.default_action == RuleAction::Block
+}
+
+// DNS backends visit every listed host. Index the normalized exceptions once per
+// rebuild so importing many exceptions does not multiply the cost of large lists.
+pub fn premade_exception_matcher(policy: &Policy) -> impl Fn(&str) -> bool {
+    let exceptions: std::collections::HashSet<_> =
+        policy.premade_exceptions.iter().map(|d| domain_base(d)).collect();
+    move |host| !exceptions.is_empty() && host_and_parents(host).any(|h| exceptions.contains(h))
+}
+
+fn is_premade_exception(policy: &Policy, host: &str) -> bool {
+    policy.premade_exceptions.iter().any(|domain| host_matches(host, domain))
+}
+
+pub fn premade_blocks_host(policy: &Policy, host: &str) -> bool {
+    premade_lists::is_blocked_by_premade(&policy.enabled_premade_lists, host)
+        && !is_premade_exception(policy, host)
 }
 
 /// A dot-less host that matches no realistic domain pattern (only an exact-equality pattern for
@@ -287,6 +303,9 @@ pub fn is_at_least_as_restrictive(prev: &Policy, next: &Policy) -> bool {
         || next.allowed_domains.iter().any(|host| !prev.allowed_domains.contains(host))) {
         return false;
     }
+    if added_premade_exceptions(prev, next).next().is_some() {
+        return false;
+    }
     if !removed_patterns(prev, next).is_empty() || !added_exempting_patterns(prev, next).is_empty() {
         return false;
     }
@@ -350,6 +369,14 @@ pub fn is_at_least_as_restrictive(prev: &Policy, next: &Policy) -> bool {
         .all(|id| next.enabled_premade_lists.contains(id))
 }
 
+// Check additions even on builds without embedded lists. A parent exception can also
+// free listed descendants without the parent itself being listed.
+pub fn added_premade_exceptions<'a>(prev: &'a Policy, next: &'a Policy) -> impl Iterator<Item = &'a String> {
+    next.premade_exceptions.iter().filter(|domain| {
+        !prev.enabled_premade_lists.is_empty() && !is_premade_exception(prev, domain)
+    })
+}
+
 /// Glob/regex entries `prev` blocks that `next` no longer lists. Matched sets of patterns can't be
 /// compared, so dropping or rewriting one always counts as unblocking it.
 pub fn removed_patterns<'a>(prev: &'a Policy, next: &Policy) -> Vec<&'a String> {
@@ -383,11 +410,13 @@ pub fn added_exempting_patterns<'a>(prev: &Policy, next: &'a Policy) -> Vec<&'a 
 pub fn effective_dns_sinkhole_domains(policy: &Policy) -> std::collections::BTreeSet<String> {
     let mut out: std::collections::BTreeSet<String> =
         policy.blocked_domains.iter().filter(|p| is_plain_domain(p)).cloned().collect();
+    let excepted = premade_exception_matcher(policy);
     for domain in premade_lists::expand_enabled(&policy.enabled_premade_lists) {
         if policy
             .allowed_domains
             .iter()
             .any(|p| host_matches(&domain, p))
+            || excepted(&domain)
             || is_site_network_host(policy, &domain)
         {
             continue;
@@ -442,6 +471,7 @@ mod tests {
             apps: Vec::new(),
             enabled_premade_lists: Vec::new(),
             sites: Default::default(),
+            premade_exceptions: Vec::new(),
             universal_soft_block: false,
         }
     }
@@ -541,6 +571,25 @@ mod tests {
         // collaterally blocked by the "shopping" list.
         assert!(!is_host_blocked(&with_shopping, "console.aws.amazon.com"));
         assert!(!is_host_blocked(&with_shopping, "signin.aws.amazon.com"));
+    }
+
+    #[test]
+    fn premade_exceptions_fall_through_and_are_key_gated() {
+        let mut before = policy(&[], &[], RuleAction::Allow);
+        before.enabled_premade_lists = vec![PremadeListId::Shopping];
+        let mut p = before.clone();
+        p.premade_exceptions.push("amazon.com".into());
+        assert!(!is_at_least_as_restrictive(&before, &p));
+        assert!(is_at_least_as_restrictive(&p, &before));
+        assert!(!is_host_blocked(&p, "www.amazon.com"));
+        assert!(is_host_blocked(&p, "ebay.com"));
+        assert!(!effective_dns_sinkhole_domains(&p).contains("amazon.com"));
+        p.default_action = RuleAction::Block;
+        assert!(is_host_blocked(&p, "amazon.com"));
+        p.default_action = RuleAction::Allow;
+        p.blocked_domains.push("amazon.com".into());
+        assert!(is_host_blocked(&p, "amazon.com"));
+        assert!(effective_dns_sinkhole_domains(&p).contains("amazon.com"));
     }
 
     #[test]

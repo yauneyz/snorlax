@@ -53,6 +53,7 @@ pub fn legacy_state_frame(blocking: &Blocking, caps: &ExtensionCaps) -> Value {
         "defaultAction": if default_action == RuleAction::Block { "block" } else { "allow" },
         "intent": intent,
         "enabledPremadeLists": blocking.policy.enabled_premade_lists,
+        "premadeExceptions": blocking.policy.premade_exceptions,
         "softBlockedSites": sites.keys().collect::<Vec<_>>(),
         "handshakeEnabled": blocking.handshake_required(),
     })

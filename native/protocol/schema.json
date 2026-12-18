@@ -62,6 +62,7 @@
       "judge": "JudgePolicy|null",
       "apps": "AppRef[]",
       "enabledPremadeLists": "PremadeListId[]",
+      "premadeExceptions": "string[]?",
       "sites": "Record<siteId, SiteRule>",
       "$comment": "The sole current policy shape. Legacy mode/domains (pre-profiles) and softBlockedSites/intent (protocol 4) are accepted only while reading old persisted state or old clients."
     },

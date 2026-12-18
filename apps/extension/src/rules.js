@@ -166,7 +166,12 @@ export function buildRules(state) {
   if (!state || !state.active) return [];
 
   const blocked = normalizeDomains(state.blockedDomains);
-  const allowed = normalizeDomains(state.allowedDomains);
+  // Only override static category rules. A default deny must still win, and the
+  // page judge must never see these exceptions as entries in allowedDomains.
+  const exceptions = state.defaultAction !== 'block' && state.enabledPremadeLists?.length
+    ? state.premadeExceptions ?? []
+    : [];
+  const allowed = normalizeDomains([...(state.allowedDomains ?? []), ...exceptions]);
   const blockedGlobs = patternConditionsFor(state.blockedDomains, MAX_DNR_GLOBS);
   const blockedConditions = [...domainConditionsFor(blocked), ...blockedGlobs];
   const allowedConditions = [

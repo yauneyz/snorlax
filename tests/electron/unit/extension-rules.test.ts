@@ -160,6 +160,24 @@ describe('buildRules — Smart filtering shapes', () => {
     expect(rules[0].condition).toEqual({ requestDomains: ['reddit.com'] });
   });
 
+  it('exempts navigations and resources only from premade rules', () => {
+    const state = {
+      active: true,
+      blockedDomains: ['shop.amazon.com'],
+      allowedDomains: [],
+      enabledPremadeLists: ['shopping'],
+      premadeExceptions: ['amazon.com'],
+    };
+    const rules = buildRules({ ...state, defaultAction: 'judge' });
+    expect(rules.map((rule) => rule.priority)).toEqual([
+      BLOCK_PRIORITY, BLOCK_PRIORITY, ALLOW_PRIORITY, ALLOW_PRIORITY,
+    ]);
+    expect(rules[2].condition).toEqual({ requestDomains: ['amazon.com'] });
+    expect(rules[3].condition).toEqual({ requestDomains: ['amazon.com'], resourceTypes: ['main_frame'] });
+    expect(buildRules({ ...state, defaultAction: 'block' }).some((r) => r.action.type === 'allow')).toBe(false);
+    expect(buildRules({ ...state, defaultAction: 'allow', enabledPremadeLists: [] })).toHaveLength(2);
+  });
+
   it('allows explicit domains through enabled premade lists under an allow default', () => {
     const rules = buildRules({
       active: true,
