@@ -4,7 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,7 +17,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -38,14 +37,10 @@ import app.talysman.insights.data.ErrorReport
 fun ErrorsScreen(viewModel: ErrorsViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
 
+    // See InsightsScreen: the tab row is the header; only the gesture bar is this screen's to clear.
     Scaffold(
         containerColor = TalysmanPalette.Background,
-        topBar = {
-            TopAppBar(
-                title = { Text("Errors", color = TalysmanPalette.ForegroundStrong, fontWeight = FontWeight.Bold) },
-                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = TalysmanPalette.Background),
-            )
-        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
@@ -70,7 +65,7 @@ fun ErrorsScreen(viewModel: ErrorsViewModel = viewModel()) {
 
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = listPadding(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(errors, key = { "${it.deviceId}:${it.event}:${it.occurredAt}" }) { report ->

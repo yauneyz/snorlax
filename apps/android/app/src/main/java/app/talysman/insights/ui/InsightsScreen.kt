@@ -3,7 +3,7 @@ package app.talysman.insights.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +14,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -26,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.talysman.insights.data.BlogPostRow
 import app.talysman.insights.data.ChannelRow
+import app.talysman.insights.data.ReleaseHealthRow
 import app.talysman.insights.data.TrailRow
 import app.talysman.insights.data.VisitorBreakdownRow
 
@@ -34,14 +34,11 @@ import app.talysman.insights.data.VisitorBreakdownRow
 fun InsightsScreen(viewModel: InsightsViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
 
+    // The tab row in MainActivity is the header and already clears the status bar; this screen
+    // only owes the gesture bar room at the end of the list.
     Scaffold(
         containerColor = TalysmanPalette.Background,
-        topBar = {
-            TopAppBar(
-                title = { Text("Insights", color = TalysmanPalette.ForegroundStrong, fontWeight = FontWeight.Bold) },
-                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = TalysmanPalette.Background),
-            )
-        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
@@ -50,7 +47,7 @@ fun InsightsScreen(viewModel: InsightsViewModel = viewModel()) {
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = listPadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
@@ -158,6 +155,17 @@ fun InsightsScreen(viewModel: InsightsViewModel = viewModel()) {
                 }
 
                 item {
+                    PanelCard("Release health", "Per desktop version · Later / couldn't update = of devices offered it · left = uninstalled within 7 days of updating") {
+                        val rows = summary.releaseHealth.data
+                        if (rows.isNullOrEmpty()) {
+                            EmptyState(summary.releaseHealth.ok, summary.releaseHealth.message)
+                        } else {
+                            ReleaseHealthList(rows)
+                        }
+                    }
+                }
+
+                item {
                     PanelCard("Blog", "Per post · last 90 days · paired / trials / paid are people who read it first or clicked its CTA") {
                         val rows = summary.blogPosts.data
                         if (rows.isNullOrEmpty()) {
@@ -184,6 +192,39 @@ private fun PanelCard(title: String, description: String? = null, content: @Comp
         description?.let { Text(it, color = TalysmanPalette.ForegroundMuted, fontSize = 11.sp) }
         androidx.compose.foundation.layout.Spacer(Modifier.padding(top = 8.dp))
         content()
+    }
+}
+
+/** "3 (40%)": the share is what makes a small release comparable to a big one. */
+private fun withShare(count: Long, of: Long): String =
+    if (count == 0L || of == 0L) count.toString() else "$count (${count * 100 / of}%)"
+
+@Composable
+private fun ReleaseHealthList(rows: List<ReleaseHealthRow>) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        rows.forEach { row ->
+            val offered = maxOf(row.downloadedDevices, row.deferringDevices + row.updatedDevices)
+            val worrying = row.uninstalledWithin7dOfUpdate > 0 || row.updateFailedDevices > 0
+            Column {
+                Text(
+                    text = "${row.version} · ${row.devices} devices · ${row.updatedDevices} updated / ${row.freshInstalls} fresh",
+                    color = TalysmanPalette.ForegroundStrong,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                )
+                Text(
+                    text = "Later ${withShare(row.deferringDevices, offered)} · couldn't update ${row.updateFailedDevices} · " +
+                        "left ${withShare(row.uninstalledWithin7dOfUpdate, row.updatedDevices)} · uninstalls ${row.uninstalls}",
+                    color = if (worrying) TalysmanPalette.DangerInk else TalysmanPalette.ForegroundMuted,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    text = "Errors on ${withShare(row.errorDevices, row.devices)} devices (${row.errorEvents} events) · service drops ${row.disconnectedDevices}",
+                    color = if (row.errorDevices > 0) TalysmanPalette.DangerInk else TalysmanPalette.ForegroundMuted,
+                    fontSize = 12.sp,
+                )
+            }
+        }
     }
 }
 

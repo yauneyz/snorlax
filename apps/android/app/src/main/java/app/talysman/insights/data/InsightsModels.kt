@@ -24,6 +24,30 @@ data class InsightsSummary(
     val blogPosts: BlogPostsSection = BlogPostsSection(ok = true),
     // The channel trail (migration 0022). Defaulted like the sections above.
     val trail: TrailSection = TrailSection(ok = true),
+    // Per desktop release (migration 0025). Defaulted like the sections above.
+    val releaseHealth: ReleaseHealthSection = ReleaseHealthSection(ok = true),
+)
+
+@Serializable
+data class ReleaseHealthSection(val ok: Boolean, val data: List<ReleaseHealthRow>? = null, val message: String? = null)
+
+@Serializable
+data class ReleaseHealthRow(
+    val version: String,
+    val firstSeen: String? = null,
+    val devices: Long = 0,
+    val freshInstalls: Long = 0,
+    val updatedDevices: Long = 0,
+    val downloadedDevices: Long = 0,
+    val promptsAccepted: Long = 0,
+    val promptsDeferred: Long = 0,
+    val deferringDevices: Long = 0,
+    val updateFailedDevices: Long = 0,
+    val uninstalls: Long = 0,
+    val uninstalledWithin7dOfUpdate: Long = 0,
+    val errorEvents: Long = 0,
+    val errorDevices: Long = 0,
+    val disconnectedDevices: Long = 0,
 )
 
 @Serializable
