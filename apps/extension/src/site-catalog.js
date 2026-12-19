@@ -1909,6 +1909,7 @@ export const SITE_CATALOG = {
       "vm.tiktok.com",
       "vt.tiktok.com"
     ],
+    "nonAppHostFeature": "essentials",
     "networkDomains": [
       "tiktokcdn.com",
       "tiktokcdn-us.com",
@@ -1982,6 +1983,10 @@ export const SITE_CATALOG = {
       },
       {
         "feature": "content",
+        "path": "^/player/v1/([0-9]+)$"
+      },
+      {
+        "feature": "content",
         "path": "^/(?:t|embed(?:/v2)?)/([a-z0-9]+)$"
       },
       {
@@ -2019,7 +2024,15 @@ export const SITE_CATALOG = {
       },
       {
         "feature": "recommendations",
-        "selector": "[data-e2e*=\"suggest\"], [data-e2e*=\"recommend\"], [data-e2e*=\"related\"]"
+        "selector": "[data-e2e*=\"suggest\"], [data-e2e*=\"recommend\"], [data-e2e*=\"related\"]",
+        "on": [
+          "feed",
+          "content",
+          "search",
+          "messages",
+          "compose",
+          "profiles"
+        ]
       },
       {
         "feature": "content",
@@ -2044,7 +2057,15 @@ export const SITE_CATALOG = {
       },
       {
         "feature": "compose",
-        "selector": "[data-e2e=\"upload-icon\"]"
+        "selector": "[data-e2e=\"upload-icon\"]",
+        "on": [
+          "feed",
+          "content",
+          "search",
+          "messages",
+          "compose",
+          "profiles"
+        ]
       },
       {
         "feature": "compose",

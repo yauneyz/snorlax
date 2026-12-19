@@ -10,8 +10,6 @@ import {
 import { PricingPlans } from "@/components/marketing/PricingPlans";
 import { JsonLd, softwareApplicationJsonLd } from "@/components/seo/JsonLd";
 import { config } from "@/lib/config";
-import { supabaseServer } from "@/lib/supabase/server";
-import { getSubscriptionDetailForUser, isTrialAvailableForUser } from "@/lib/stripe/subscription";
 
 export const metadata: Metadata = {
   title: "Pricing",
@@ -117,16 +115,11 @@ const faqs = [
   },
 ];
 
-export default async function PricingPage() {
-  const supabase = await supabaseServer();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  // A visitor who already pays should not be sold a trial they cannot have.
-  const detail = user ? await getSubscriptionDetailForUser(user.id) : null;
-  const trialAvailable = await isTrialAvailableForUser(user?.id ?? null);
-
+/**
+ * Static: every visitor sees the anonymous offer. Checkout re-checks trial eligibility and
+ * refuses a second subscription or lifetime purchase, so nothing here needs the session.
+ */
+export default function PricingPage() {
   return (
     <div className="pricing">
       <JsonLd data={softwareApplicationJsonLd()} />
@@ -149,15 +142,7 @@ export default async function PricingPage() {
         </ul>
       </section>
 
-      {/* No Suspense boundary needed around `useSearchParams`: reading auth cookies above
-          already makes this route dynamic, so it is never statically prerendered. */}
-      <PricingPlans
-        freeFeatures={freeFeatures}
-        proFeatures={proFeatures}
-        trialAvailable={trialAvailable}
-        alreadyPro={detail?.plan === "pro"}
-        alreadyLifetime={detail?.status === "lifetime"}
-      />
+      <PricingPlans freeFeatures={freeFeatures} proFeatures={proFeatures} />
 
       <section className="faq faq--pricing" id="faq">
         <h2 className="section__title">Frequently asked questions</h2>

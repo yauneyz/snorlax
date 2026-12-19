@@ -37,25 +37,16 @@ pub fn resolve_and_ingest(shared: &EnforceShared) {
         return;
     }
 
-    let mut blocked = HashSet::new();
-    let mut allowed = HashSet::new();
-    for (host, ip) in pairs {
-        match shared.classify_resolved(&host) {
-            ResolvedClass::Blocked => {
-                blocked.insert(ip);
-            }
-            ResolvedClass::Allowed => {
-                allowed.insert(ip);
-            }
-            ResolvedClass::Ignore => {}
-        }
-    }
+    let (blocked, allowed) = classify_pairs(shared, &pairs);
     // Both sets are published unconditionally: `blockedDomains` and `allowedDomains` are
     // independent hard lists now, so a policy can populate either one under either default.
     // pf picks the set its `defaultAction` arm actually needs.
     shared.set_blocked_ips(blocked);
     shared.set_allowed_ips(allowed);
+    save_resolver_cache(&pairs);
 }
+
+include!("../../../common/src/platform_resolver_cache.rs");
 
 pub fn run_resolver(shared: Arc<EnforceShared>, shutdown: tokio::sync::watch::Receiver<bool>) {
     resolve_and_ingest(&shared);

@@ -120,6 +120,8 @@ interface FocusStore {
   setTrayIconEnabled: (enabled: boolean) => Promise<void>;
   setStreakBadgeEnabled: (enabled: boolean) => Promise<void>;
   setBlockedSiteStatsEnabled: (enabled: boolean) => Promise<void>;
+  setRegexDomainPatternsEnabled: (enabled: boolean) => Promise<void>;
+  setRemovalResistantMode: (enabled: boolean) => Promise<void>;
   setConfirmWhenOff: (enabled: boolean, message: string) => Promise<void>;
   clearWatchdogWarning: () => void;
   setError: (e?: { code: string; message: string }) => void;
@@ -299,6 +301,17 @@ export const useFocusStore = create<FocusStore>((set, get) => ({
   setBlockedSiteStatsEnabled: async (enabled) => {
     await request('setBlockedSiteStatsEnabled', { enabled });
     set((s) => ({ settings: { ...s.settings, blockedSiteStatsEnabled: enabled } }));
+  },
+
+  setRegexDomainPatternsEnabled: async (enabled) => {
+    await request('setRegexDomainPatternsEnabled', { enabled });
+    set((s) => ({ settings: { ...s.settings, regexDomainPatternsEnabled: enabled } }));
+  },
+
+  setRemovalResistantMode: async (enabled) => {
+    await request('setRemovalResistantMode', { enabled });
+    // The service emits settingsChanged; optimistically reflect it so the toggle feels instant.
+    set((s) => ({ settings: { ...s.settings, removalResistantMode: enabled, removalRecoveryPending: false } }));
   },
 
   setConfirmWhenOff: async (enabled, message) => {

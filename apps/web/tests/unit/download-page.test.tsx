@@ -6,35 +6,28 @@ import { renderToStaticMarkup } from "react-dom/server";
 import DownloadPage from "@/app/(marketing)/download/page";
 import { config } from "@/lib/config";
 
-async function render(searchParams: { from?: string } = {}) {
-  return renderToStaticMarkup(await DownloadPage({ searchParams: Promise.resolve(searchParams) }));
+function render() {
+  return renderToStaticMarkup(DownloadPage());
 }
 
 describe("download page", () => {
   let html = "";
-  beforeAll(async () => {
-    html = await render();
+  beforeAll(() => {
+    html = render();
   });
 
-  it("links every desktop platform to the download API route", () => {
-    for (const platform of ["win", "mac", "linux"]) {
-      expect(html).toContain(`href="/api/desktop/download?platform=${platform}"`);
+  it("links every desktop platform to the post-download page", () => {
+    for (const platform of ["win", "mac"]) {
+      expect(html).toContain(`href="/download/start?platform=${platform}"`);
     }
+    expect(html).toContain(`href="/download/start?platform=linux&amp;format=deb"`);
     expect(html).not.toMatch(/AppImage/i);
   });
 
-  it("carries a search page's `from` on to the installer links", async () => {
-    const tagged = await render({ from: "cold-turkey-alternative" });
-    for (const platform of ["win", "mac", "linux"]) {
-      expect(tagged).toContain(
-        `href="/api/desktop/download?platform=${platform}&amp;from=cold-turkey-alternative"`,
-      );
-    }
-  });
-
-  it("drops a `from` that isn't a live search page", async () => {
-    const tagged = await render({ from: "not-a-page" });
-    expect(tagged).not.toContain("from=");
+  it("prerenders without attribution; `from` is added in the browser", () => {
+    // The page is static. useDownloadFrom reads ?from= after hydration, and
+    // /api/desktop/download validates it against live search pages.
+    expect(html).not.toContain("from=");
   });
 
   it("links browser extensions to their configured store URLs", () => {

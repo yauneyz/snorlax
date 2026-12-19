@@ -5,6 +5,9 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   insert: vi.fn(),
   upsert: vi.fn(),
+  // Keyed analytics_events writes: upsert(...).select() resolves to { data, error }; an empty
+  // data array is a duplicate idempotency_key (ON CONFLICT DO NOTHING).
+  eventUpsert: vi.fn(),
   captureException: vi.fn(),
   posthogCapture: vi.fn(),
   posthogFlush: vi.fn(),
@@ -18,7 +21,10 @@ vi.mock("@/lib/supabase/admin", () => ({
     rpc: mocks.rpc,
     from: (table: string) => ({
       insert: mocks.insert,
-      upsert: mocks.upsert,
+      upsert:
+        table === "analytics_events"
+          ? (...args: unknown[]) => ({ select: () => mocks.eventUpsert(...args) })
+          : mocks.upsert,
       select: () => ({
         eq: () => ({
           maybeSingle: table === "analytics_person_trail" ? mocks.journeyLookup : vi.fn(),
@@ -47,6 +53,7 @@ beforeEach(() => {
   mocks.rpc.mockResolvedValue({ data: "person-1", error: null });
   mocks.insert.mockResolvedValue({ error: null });
   mocks.upsert.mockResolvedValue({ error: null });
+  mocks.eventUpsert.mockResolvedValue({ data: [{ idempotency_key: "k" }], error: null });
   mocks.getPosthogServer.mockReturnValue(null);
   mocks.posthogFlush.mockResolvedValue(undefined);
   mocks.journeyLookup.mockResolvedValue({ data: null, error: null });
@@ -200,12 +207,19 @@ describe("track", () => {
     expect(mocks.captureException).toHaveBeenCalledOnce();
   });
 
+  it("writes keyed events with ON CONFLICT DO NOTHING so duplicates never hit the error log", async () => {
+    await track({ event: "account_created", source: "web", userId: "u1" });
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.eventUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "account_created", idempotency_key: "account_created:u1" }),
+      { onConflict: "idempotency_key", ignoreDuplicates: true },
+    );
+  });
+
   it("treats a duplicate idempotency_key as success, not an error", async () => {
     // A replayed desktop flush, or a once-per-person event firing from its second call
     // site. Both are expected, and neither is worth a Sentry event.
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key value violates unique constraint" },
-    });
+    mocks.eventUpsert.mockResolvedValue({ data: [], error: null });
     await track({ event: "account_created", source: "web", userId: "u1" });
     expect(mocks.captureException).not.toHaveBeenCalled();
   });
@@ -214,9 +228,7 @@ describe("track", () => {
     // Supabase dedupes via the unique index, but PostHog has no equivalent — capturing on a
     // 23505 no-op would inflate PostHog's count past Supabase's for once-per-person events.
     mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key value violates unique constraint" },
-    });
+    mocks.eventUpsert.mockResolvedValue({ data: [], error: null });
     await track({ event: "account_created", source: "web", userId: "u1" });
     expect(mocks.posthogCapture).not.toHaveBeenCalled();
   });
@@ -224,7 +236,7 @@ describe("track", () => {
   it("fans out web events to PostHog but not desktop ones", async () => {
     mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
 
-    await track({ event: "page_viewed", source: "web", anonId: "a1", props: { path: "/" } });
+    await track({ event: "pricing_page_viewed", source: "web", anonId: "a1", props: { surface: "web" } });
     expect(mocks.posthogCapture).toHaveBeenCalledOnce();
 
     mocks.posthogCapture.mockClear();
@@ -232,12 +244,20 @@ describe("track", () => {
     expect(mocks.posthogCapture).not.toHaveBeenCalled();
   });
 
+  it("leaves page_viewed to posthog-js instead of paying a server flush per page view", async () => {
+    mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
+    await track({ event: "page_viewed", source: "web", anonId: "a1", props: { path: "/" } });
+    expect(mocks.insert).toHaveBeenCalledOnce();
+    expect(mocks.posthogCapture).not.toHaveBeenCalled();
+    expect(mocks.posthogFlush).not.toHaveBeenCalled();
+  });
+
   it("flushes the PostHog client so a serverless freeze can't drop the buffered event", async () => {
     // posthog-node batches capture() calls and only sends them at a size/time threshold. A
     // Vercel function is frozen right after it returns, so without an awaited flush() here a
     // captured event can sit in the client's in-memory queue and never actually be sent.
     mocks.getPosthogServer.mockReturnValue({ capture: mocks.posthogCapture, flush: mocks.posthogFlush });
-    await track({ event: "page_viewed", source: "web", anonId: "a1" });
+    await track({ event: "pricing_page_viewed", source: "web", anonId: "a1" });
     expect(mocks.posthogFlush).toHaveBeenCalledOnce();
   });
 
@@ -247,7 +267,7 @@ describe("track", () => {
         throw new Error("posthog exploded");
       },
     });
-    await expect(track({ event: "page_viewed", source: "web", anonId: "a1" })).resolves.toBeUndefined();
+    await expect(track({ event: "pricing_page_viewed", source: "web", anonId: "a1" })).resolves.toBeUndefined();
     expect(mocks.insert).toHaveBeenCalledOnce();
     expect(mocks.captureException).not.toHaveBeenCalled();
   });
@@ -276,7 +296,7 @@ describe("track milestone pushes", () => {
   });
 
   it("does not re-push a duplicate (replayed flush or retried webhook)", async () => {
-    mocks.insert.mockResolvedValue({ error: { code: "23505", message: "duplicate key" } });
+    mocks.eventUpsert.mockResolvedValue({ data: [], error: null });
     await track({ event: "trial_started", source: "server", userId: "u1" });
     expect(mocks.sendInsightsPush).not.toHaveBeenCalled();
   });

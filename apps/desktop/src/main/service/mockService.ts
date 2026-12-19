@@ -303,6 +303,18 @@ export class MockServiceConnection implements ServiceConnection {
         return OK;
       }
 
+      case 'getRemovalResistantMode': {
+        return { enabled: this.settings.removalResistantMode } as Result<M>;
+      }
+
+      case 'setRemovalResistantMode': {
+        const enabled = (params as Params<'setRemovalResistantMode'>).enabled;
+        // The real service also reverts hardening here; the mock just records the flag.
+        this.settings = { ...this.settings, removalResistantMode: enabled };
+        this.emit('settingsChanged', { settings: this.settings });
+        return OK;
+      }
+
       case 'setTrayIconEnabled': {
         // Purely cosmetic — never gated, unlike the settings above.
         const enabled = (params as Params<'setTrayIconEnabled'>).enabled;
@@ -322,6 +334,13 @@ export class MockServiceConnection implements ServiceConnection {
       case 'setSmartFilteringEnabled': {
         const enabled = (params as Params<'setSmartFilteringEnabled'>).enabled;
         this.settings = { ...this.settings, smartFilteringEnabled: enabled };
+        this.emit('settingsChanged', { settings: this.settings });
+        return OK;
+      }
+
+      case 'setRegexDomainPatternsEnabled': {
+        const enabled = (params as Params<'setRegexDomainPatternsEnabled'>).enabled;
+        this.settings = { ...this.settings, regexDomainPatternsEnabled: enabled };
         this.emit('settingsChanged', { settings: this.settings });
         return OK;
       }

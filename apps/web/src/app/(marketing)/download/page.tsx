@@ -3,10 +3,8 @@ import Link from "next/link";
 import { PRO_TRIAL_DAYS } from "@talysman/product";
 import { DetectedPlatform } from "@/components/marketing/DetectedPlatform";
 import { DownloadCard, LinuxDownloadCard } from "@/components/marketing/DownloadCard";
-import { PlatformIcon, type Platform } from "@/components/marketing/PlatformIcon";
+import { PlatformIcon } from "@/components/marketing/PlatformIcon";
 import { config } from "@/lib/config";
-import { downloadSource } from "@/lib/content/intent";
-import { startHref } from "@/lib/downloads";
 import { extensionTargets } from "@/lib/extension-stores";
 
 export const metadata: Metadata = {
@@ -15,39 +13,27 @@ export const metadata: Metadata = {
   alternates: { canonical: `${config.app.url}/download` },
 };
 
-type DownloadTarget = {
-  platform: Platform;
-  name: string;
-  note: string;
-  href: string;
-  external?: boolean;
-};
-
 /** Windows and macOS each have one installer; Linux gets its own multi-format card. */
-function desktopInstallers(from: string | null): DownloadTarget[] {
-  return [
-    {
-      platform: "windows",
-      name: "Windows",
-      note: "Windows 10/11 · 64-bit",
-      href: startHref({ platform: "win", format: null }, from),
-    },
-    {
-      platform: "macos",
-      name: "macOS",
-      note: "Universal · Apple Silicon & Intel",
-      href: startHref({ platform: "mac", format: null }, from),
-    },
-  ];
-}
+const desktopInstallers = [
+  {
+    platform: "windows",
+    name: "Windows",
+    note: "Windows 10/11 · 64-bit",
+    installer: { platform: "win", format: null },
+  },
+  {
+    platform: "macos",
+    name: "macOS",
+    note: "Universal · Apple Silicon & Intel",
+    installer: { platform: "mac", format: null },
+  },
+] as const;
 
-export default async function DownloadPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ from?: string | string[] }>;
-}) {
-  const { from: rawFrom } = await searchParams;
-  const from = downloadSource(typeof rawFrom === "string" ? rawFrom : null);
+/**
+ * Static: the `?from=` attribution a search page's CTA adds is read in the browser by the
+ * download links themselves (useDownloadFrom), so this page is served straight from the CDN.
+ */
+export default function DownloadPage() {
   return (
     <section className="download">
       <header className="download__header">
@@ -71,7 +57,6 @@ export default async function DownloadPage({
       {/* Icons are rendered here, on the server, so the banner reuses the same marks as the
           cards without pulling the icon set into the client bundle. */}
       <DetectedPlatform
-        from={from}
         icons={{
           win: <PlatformIcon platform="windows" size={22} />,
           mac: <PlatformIcon platform="macos" size={22} />,
@@ -89,10 +74,10 @@ export default async function DownloadPage({
           </p>
         </div>
         <div className="download-grid">
-          {desktopInstallers(from).map((target) => (
+          {desktopInstallers.map((target) => (
             <DownloadCard key={target.platform} target={target} />
           ))}
-          <LinuxDownloadCard from={from} />
+          <LinuxDownloadCard />
         </div>
         <aside className="download__platform-note" aria-labelledby="windows-download-note-title">
           <h3 id="windows-download-note-title">Windows might ask for confirmation</h3>

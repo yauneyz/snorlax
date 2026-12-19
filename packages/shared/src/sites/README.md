@@ -26,9 +26,9 @@ Everything on the site then maps onto a feature through three mechanisms.
 
 **`routes`** are ordered and first match wins. Each route is an RE2-safe regex over the
 lowercased, trailing-slash-trimmed path, plus at most one required query parameter. A URL that no
-route matches belongs to `fallbackFeature`. Subdomains that aren't in `appHosts` also belong to
-`fallbackFeature`. Routes only decide which feature a page belongs to — that is, which
-page-scoped `elements` apply and what the AI judge is judging.
+route matches belongs to `fallbackFeature`. Subdomains outside `appHosts` use
+`nonAppHostFeature` when set and `fallbackFeature` otherwise. The matched feature determines
+which page-scoped `elements` apply and what the AI judge evaluates.
 - `judge.contentSelector` tells the AI judge which part of the page is the actual content.
 
 **`elements`** are CSS selectors hidden while their feature is blocked. `on` optionally scopes

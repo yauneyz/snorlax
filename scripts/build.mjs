@@ -24,6 +24,7 @@ import {
   desktopStripeReleaseIssues,
 } from "./lib/stripe-mode.mjs";
 import {
+  JSIGN_SIGN_HOOK,
   TRUSTED_SIGNING_ACCOUNT,
   TRUSTED_SIGNING_CERTIFICATE_PROFILE,
   TRUSTED_SIGNING_ENDPOINT,
@@ -277,7 +278,13 @@ run(
     "electron-builder.yml",
     `--config.electronVersion=${desktopElectronVersion()}`,
     ...(allowUnsignedWin ? ["--config.forceCodeSigning=false"] : []),
-    ...(azureSigningConfigured
+    ...(azureSigningConfigured && crossWindowsFromLinux
+      ? [
+          // The Azure signer's signtool.exe can't run on Linux; sign through jsign instead.
+          `--config.win.signtoolOptions.sign=${JSIGN_SIGN_HOOK}`,
+          `--config.win.signtoolOptions.publisherName=${process.env.AZURE_SIGNING_PUBLISHER_NAME}`,
+        ]
+      : azureSigningConfigured
       ? [
           `--config.win.azureSignOptions.publisherName=${process.env.AZURE_SIGNING_PUBLISHER_NAME}`,
           `--config.win.azureSignOptions.endpoint=${TRUSTED_SIGNING_ENDPOINT}`,

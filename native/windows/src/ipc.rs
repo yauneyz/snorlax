@@ -25,6 +25,9 @@ use crate::core::Core;
 
 pub type SharedCore = Arc<Mutex<Core>>;
 
+/// Back-off between attempts to create the pipe when `CreateNamedPipe` fails.
+const PIPE_RETRY: Duration = Duration::from_millis(500);
+
 /// String SID of the account this process runs as (SYSTEM when installed as a service, the
 /// developer's user in `--console` mode).
 fn process_user_sid() -> windows::core::Result<String> {
@@ -161,8 +164,17 @@ pub async fn run_server(core: SharedCore, pipe_path: String, mut shutdown: watch
         } {
             Ok(s) => s,
             Err(e) => {
-                tracing::error!("failed to create pipe {pipe_path}: {e}");
-                return;
+                // Never give up on the endpoint: returning would end the service. Enforcement
+                // runs on its own threads and keeps blocking while we retry (e.g. another
+                // process briefly holding the pipe name across a restart).
+                tracing::error!("failed to create pipe {pipe_path}: {e}; retrying");
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() { break; }
+                    }
+                    _ = tokio::time::sleep(PIPE_RETRY) => {}
+                }
+                continue;
             }
         };
         first = false;

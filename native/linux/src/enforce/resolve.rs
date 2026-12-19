@@ -34,22 +34,13 @@ pub fn resolve_and_ingest(shared: &EnforceShared) {
         return;
     }
 
-    let mut blocked = HashSet::new();
-    let mut allowed = HashSet::new();
-    for (host, ip) in pairs {
-        match shared.classify_resolved(&host) {
-            ResolvedClass::Blocked => {
-                blocked.insert(ip);
-            }
-            ResolvedClass::Allowed => {
-                allowed.insert(ip);
-            }
-            ResolvedClass::Ignore => {}
-        }
-    }
+    let (blocked, allowed) = classify_pairs(shared, &pairs);
     shared.set_blocked_ips(blocked);
     shared.set_allowed_ips(allowed);
+    save_resolver_cache(&pairs);
 }
+
+include!("../../../common/src/platform_resolver_cache.rs");
 
 pub fn run_resolver(shared: Arc<EnforceShared>, shutdown: tokio::sync::watch::Receiver<bool>) {
     resolve_and_ingest(&shared);
@@ -280,6 +271,24 @@ fn skip_name(buf: &[u8], mut pos: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cache stores raw pairs, so a restart reclassifies them against the live policy:
+    /// a host that left the blocklist while the service was down must not stay blocked.
+    #[test]
+    fn cached_pairs_are_reclassified_against_the_live_policy() {
+        let mut policy = crate::model::Policy::default();
+        policy.blocked_domains = vec!["example.org".into()];
+        let shared = EnforceShared::new(policy, true);
+        let pairs: Vec<(String, IpAddr)> = serde_json::from_str(
+            r#"[["example.org","192.0.2.1"],["www.example.org","2001:db8::1"],["dropped.com","192.0.2.9"]]"#,
+        )
+        .unwrap();
+        let (blocked, allowed) = classify_pairs(&shared, &pairs);
+        let mut blocked: Vec<String> = blocked.iter().map(ToString::to_string).collect();
+        blocked.sort();
+        assert_eq!(blocked, vec!["192.0.2.1", "2001:db8::1"]);
+        assert!(allowed.is_empty());
+    }
 
     #[test]
     fn expands_www_variants_deduped_and_stable() {

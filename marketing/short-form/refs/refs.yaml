@@ -1,0 +1,249 @@
+# Shared references used across every video. `make.py <video> refs` generates any that are
+# missing; the approved files live in ~/Games/VideoAI/projects/talysman-shorts/refs/.
+# Changing a prompt or seed here regenerates that reference — and then every still/clip that
+# uses it — so do it deliberately: these are the cast and the prop.
+
+hero:
+  kind: image
+  # The creator / founder. Every on-camera shot of "him" is conditioned on this image.
+  seed: 1001
+  size: [1536, 2752]
+  prompt: >-
+    Candid smartphone photo, vertical, shot on an iPhone front camera at arm's length in a
+    lived-in apartment bedroom at night. A 26-year-old man with short messy dark brown hair,
+    light stubble, tired eyes, slightly olive skin, wearing a faded charcoal grey hoodie, looks
+    into the lens with a mildly exasperated half-smile. Behind him: an unmade bed with a grey
+    duvet, a desk with an open laptop glowing, a warm bedside lamp, posters slightly out of focus.
+    Natural mixed lighting from the laptop screen and the warm lamp, realistic skin texture with
+    pores, slight phone-camera noise, no beauty filter, authentic TikTok selfie look. No text,
+    no watermark.
+
+usb:
+  kind: image
+  # The key. An ordinary drive (Talysman pairs any USB drive) made recognisable by the orange tag.
+  seed: 3001
+  size: [1536, 2752]
+  prompt: >-
+    Product photo on a plain warm-grey seamless background, soft daylight. A small ordinary
+    USB-A flash drive with a matte black plastic body and a brushed silver metal connector,
+    attached by a small silver split ring to a short loop of bright orange woven fabric lanyard
+    tag. Nothing printed on the drive, no logo, no text. Shot from slightly above at three-quarter
+    angle, sharp focus, realistic plastic texture with tiny scuffs, soft shadow underneath.
+    Vertical composition, object centered, filling the middle third of the frame.
+
+friend:
+  kind: image
+  # The friend who introduces the founder in video 08.
+  seed: 3002
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone photo in a bright apartment living room in the afternoon. A
+    25-year-old woman with shoulder-length wavy auburn hair, freckles, a playful smirk, wearing a
+    cream knit sweater and small gold hoop earrings, stands close to the camera, holding the phone
+    at arm's length, looking straight into the lens with a mischievous expression. Behind her,
+    slightly out of focus: a couch, plants, a window with daylight. Realistic skin texture,
+    natural phone camera look, no beauty filter. No text.
+
+hero_voice:
+  kind: voice
+  # Qwen3-TTS VoiceDesign has no seed: regenerating gives a *different* voice. The approved
+  # take is kept as hero_voice.wav; every voiceover is cloned from it (Qwen3-TTS Base) and
+  # on-camera dialogue in r2v clips uses it as <Audio 1>.
+  instruct: >-
+    Young American guy in his mid twenties, mid-low pitch, casual Gen-Z delivery, slightly tired
+    and dry humored, intimate close-mic phone recording.
+  text: >-
+    Okay so, I kept disabling my own website blockers. Like, every single one. So I made one that
+    needs a physical USB key to turn off, and honestly? I kind of hate how well it works.
+
+friend_voice:
+  kind: voice
+  # The friend in video 08 (same caveat as hero_voice: the approved take is the reference).
+  instruct: >-
+    A 25-year-old American woman, bright and teasing, playful big-sister energy, quick casual
+    delivery, close phone-mic recording.
+  text: >-
+    Okay, so my friend built an app, and I need everyone to understand that he did this because
+    he cannot be trusted with the internet. At all. Like, genuinely.
+
+sloane:
+  kind: image
+  # The creator for videos 11–15 (clones of female-led viral shorts). A fictional, AI-generated
+  # person — every on-camera shot of "her" is conditioned on this image. Disclose as AI-generated.
+  seed: 5003
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone selfie, shot on an iPhone front camera at arm's length in a bright
+    apartment bedroom in soft morning daylight. A 24-year-old woman with long, loose, honey-blonde
+    hair with natural waves and slightly darker roots, warm hazel-green eyes, light freckles across
+    her nose, a bright easy smile showing a little teeth, natural glowing skin with light makeup
+    (mascara, a little blush, clear lip gloss), small gold hoop earrings and a thin gold necklace,
+    wearing an oversized soft white crewneck sweatshirt. She looks straight into the lens, head
+    tilted slightly, friendly and confident like a lifestyle creator mid-sentence. Behind her,
+    slightly out of focus: a white duvet, a rattan headboard, a window with sheer curtains and
+    morning light, a plant. Realistic skin texture with fine pores, natural phone-camera look,
+    slight noise, no heavy beauty filter. No text, no watermark.
+
+sloane_voice:
+  kind: voice
+  # Her voice (same caveat as hero_voice: VoiceDesign has no seed; the approved take is the
+  # reference). Voiceovers clone it; r2v dialogue uses it as <Audio N>.
+  instruct: >-
+    A 24-year-old American woman, warm and bubbly lifestyle-creator voice, mid-high pitch, quick
+    casual delivery with a little vocal fry, playful and confiding like talking to a best friend,
+    intimate close phone-mic recording.
+  text: >-
+    Okay, so I need to tell you guys about this, because I genuinely cannot be trusted with my own
+    laptop. Like, at all. So I did something kind of unhinged, and honestly? It worked.
+
+narrator_voice:
+  kind: voice
+  # The nature-documentary narrator (video 16). A designed, generic voice in the classic British
+  # wildlife-documentary style. It does not clone or imitate any real narrator's voice.
+  instruct: >-
+    An elderly British man in his eighties narrating a wildlife documentary: soft, hushed and
+    slightly breathy, warm received pronunciation, slow and measured with reverent pauses, full
+    of quiet wonder and gentle authority, close-mic studio voiceover recording.
+  text: >-
+    And here, deep in the forest, something quite remarkable is taking place. The young male
+    pauses... listens... and then, with extraordinary patience, begins to build.
+
+# ── Videos 17–20: "my ex could lock in" storytimes. A different fictional, AI-generated woman
+# (~20) per video. Disclose as AI-generated on every platform.
+
+maddie:
+  kind: image
+  # 17 — the "I'll give him this" one. Dark brunette, dry and a little smug.
+  # v3 (2026-12-04): 10/10 Scandinavian face, bare-faced, maddie-v2 neckline as the ideal
+  # ("generous cleavage / full C-cup" overshot it; this wording matches v2).
+  # Direction distilled from refs/attractive-faces (real people: description only, never an image ref).
+  seed: 17201
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone selfie, iPhone front camera at arm's length, in the driver's seat
+    of a parked car on a bright afternoon. A stunning 20-year-old Scandinavian woman with long,
+    straight, glossy dark brown hair falling past her shoulders. Breathtakingly beautiful, a
+    natural 10/10 with a classic Scandinavian face: high defined cheekbones, a straight refined
+    nose, a soft defined jawline, light luminous grey-blue eyes under strong natural brows, full
+    natural lips slightly parted, clear fair skin with a faint natural flush. Effortless and
+    bare-faced, not influencer-styled: just a little mascara, no contour, no lip filler. Slim,
+    athletic figure with a natural medium bust, wearing a fitted black scoop-neck tank top, the
+    neckline showing just a little cleavage. Framed from the chest up, the focus on her face.
+    She looks into the lens with a dry, knowing half-smile, one eyebrow slightly raised.
+    Sunlight through the side window, seatbelt off, beige car interior, a parking lot softly
+    blurred through the windows. Realistic skin texture with fine pores, natural phone-camera
+    look, slight noise, no beauty filter. No text, no watermark.
+
+maddie_voice:
+  kind: voice
+  instruct: >-
+    A 20-year-old American woman, dry and deadpan with a smug, knowing edge, low-mid pitch,
+    unhurried casual delivery with vocal fry, like confessing something slightly embarrassing to
+    her followers, intimate close phone-mic recording.
+  text: >-
+    Okay, I'm not gonna lie, I really didn't want to admit this. But fine. He was right about one
+    thing, and I'm only gonna say it once, so listen.
+
+ava:
+  kind: image
+  # 18 — the "snacks like a housewife" one. Platinum blonde, bubbly, at home in a kitchen.
+  # v3 (2026-12-04): 10/10 Scandinavian face, bare-faced, maddie-v2 neckline as the ideal
+  # ("generous cleavage / full C-cup" overshot it; this wording matches v2).
+  # Direction distilled from refs/attractive-faces (real people: description only, never an image ref).
+  # ava ← direction from attractive-faces/5, jules ← /4 (description only).
+  seed: 18202
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone selfie, iPhone front camera at arm's length, leaning on a white
+    kitchen counter in a bright apartment in the late afternoon. A stunning, youthful,
+    fresh-faced 20-year-old Scandinavian woman with messy, tousled, sandy dark-blonde hair
+    loosely pulled back with soft strands falling around her face. Breathtakingly beautiful, a
+    natural 10/10 with a classic Scandinavian face: high defined cheekbones, a straight refined
+    nose, a soft defined jawline, strikingly vivid bright blue eyes under strong natural brows,
+    full natural lips slightly parted, fair skin covered in a dense scatter of natural freckles
+    across her nose, cheeks and forehead. Effortless and bare-faced, not influencer-styled:
+    completely bare-faced, no makeup at all, no contour, no lip filler. Slim, athletic figure
+    with a natural medium bust, wearing a fitted white scoop-neck tank top, the neckline showing
+    just a little cleavage. Framed from the chest up, the focus on her face. She looks into the
+    lens with a giddy, slightly embarrassed grin. Behind her, softly out of focus: white
+    cabinets, a fruit bowl, a window with warm daylight. Realistic skin texture with fine pores,
+    natural phone-camera look, slight noise, no beauty filter. No text, no watermark.
+
+ava_voice:
+  kind: voice
+  instruct: >-
+    A 20-year-old American woman, bubbly and giggly, mid-high pitch, fast animated storytelling
+    delivery with dramatic emphasis, a bit flustered and self-mocking, like gossiping to her best
+    friend, intimate close phone-mic recording.
+  text: >-
+    Okay, so you guys are gonna judge me for this, and that's fine, because honestly? I'm judging
+    me too. Like, I genuinely did not see this coming.
+
+brooke:
+  kind: image
+  # 19 — the bitter "I hope he's doing terribly" one. Copper red, parked car at night.
+  # v3 (2026-12-04): 10/10 Scandinavian face, bare-faced, maddie-v2 neckline as the ideal
+  # ("generous cleavage / full C-cup" overshot it; this wording matches v2).
+  # Direction distilled from refs/attractive-faces (real people: description only, never an image ref).
+  seed: 19201
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone selfie, iPhone front camera at arm's length, in the passenger
+    seat of a parked car at night, lit by a warm streetlight through the window and the soft
+    glow of the phone screen. A stunning 20-year-old Scandinavian woman with long, straight,
+    dark chestnut hair. Breathtakingly beautiful, a natural 10/10 with a classic Scandinavian
+    face: high defined cheekbones, a straight refined nose, a soft defined jawline, light
+    luminous pale grey-green eyes under strong natural brows, full natural lips slightly parted,
+    clear fair skin with a faint natural flush. Effortless and bare-faced, not
+    influencer-styled: just a little mascara and a soft smudge of brown eyeliner, no contour, no
+    lip filler. Slim, athletic figure with a natural medium bust, wearing an open black leather
+    jacket over a fitted black scoop-neck tank top, the neckline showing just a little cleavage.
+    Framed from the chest up, the focus on her face. She looks into the lens with an
+    unimpressed, slightly bitter, sardonic expression. Behind her through the window: a dark
+    street with blurred orange streetlights. Realistic skin texture with fine pores, natural
+    phone-camera look, slight noise, no beauty filter. No text, no watermark.
+
+brooke_voice:
+  kind: voice
+  instruct: >-
+    A 20-year-old American woman, sarcastic and bitter but funny, mid pitch with heavy vocal fry,
+    flat deadpan delivery with eye-roll energy, slow dramatic pauses, intimate close phone-mic
+    recording at night.
+  text: >-
+    So, quick update. I'm doing great. Totally fine. Thriving, actually. Anyway, I have a
+    complaint, and I need all of you to hear it.
+
+jules:
+  kind: image
+  # 20 — the "work on your attention spans" one. Light brown, in her car after the gym.
+  # v3 (2026-12-04): 10/10 Scandinavian face, bare-faced, maddie-v2 neckline as the ideal
+  # ("generous cleavage / full C-cup" overshot it; this wording matches v2).
+  # Direction distilled from refs/attractive-faces (real people: description only, never an image ref).
+  seed: 20202
+  size: [1536, 2752]
+  prompt: >-
+    Candid vertical smartphone selfie, iPhone front camera at arm's length, in the driver's seat
+    of a parked car in a gym parking lot at golden hour. A stunning 20-year-old Scandinavian
+    woman with light ash-blonde hair swept back off her face into a low ponytail with a few
+    loose strands. Breathtakingly beautiful, a natural 10/10 with a classic Scandinavian face:
+    high defined cheekbones, a straight refined nose, a soft defined jawline, light luminous
+    grey-blue eyes under strong, straight, defined brows, full natural lips slightly parted,
+    clear fair skin with a faint natural flush. Effortless and bare-faced, not
+    influencer-styled: just mascara and a fine subtle wing of eyeliner, no contour, no lip
+    filler. Slim, athletic figure with a natural medium bust, wearing a sage green zip-up
+    workout jacket unzipped over a fitted black scoop-neck sports top, the neckline showing just
+    a little cleavage. Framed from the chest up, the focus on her face. She looks into the lens
+    with a confident, exasperated, matter-of-fact expression, mid-rant. Warm golden sunlight
+    from the side, the gym building and parked cars softly blurred through the windows.
+    Realistic skin texture with fine pores, natural phone-camera look, slight noise, no beauty
+    filter. No text, no watermark.
+
+jules_voice:
+  kind: voice
+  instruct: >-
+    A 20-year-old American woman, confident and ranty, mid pitch, quick punchy matter-of-fact
+    delivery with exasperated emphasis, a little vocal fry, like giving tough-love advice to her
+    followers from her car, intimate close phone-mic recording.
+  text: >-
+    Okay, I need to say something, because nobody else is gonna say it. Ladies, you know I'm
+    right. Guys, please, I am begging you, just listen to me for one second.

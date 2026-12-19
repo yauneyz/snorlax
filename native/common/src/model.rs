@@ -101,6 +101,21 @@ pub struct Settings {
     /// Custom text for that prompt; empty means the default "Are you sure?".
     #[serde(default)]
     pub confirm_message: String,
+    /// Authoring opt-in: block/allow list entries written as `/…/` are taken as regular
+    /// expressions. Enforcement honors a regex entry either way, so turning this off never
+    /// loosens anything. Never key-gated. Default off.
+    #[serde(default)]
+    pub regex_domain_patterns_enabled: bool,
+    /// Windows-only, opt-in hardening (see removal-resistant-mode.md): while on, the service
+    /// re-asserts its service DACL, SafeBoot registration, file ACLs, and firewall rules on a
+    /// self-heal tick, so `sc stop`, services.msc, Task Manager, and Safe Mode all stop being
+    /// one-step removal paths. Default off; turning it off (or uninstalling) fully reverses every
+    /// hardening change. Windows enforcement only — other platforms ignore this field.
+    #[serde(default)]
+    pub removal_resistant_mode: bool,
+    /// Consent was revoked, but Windows cleanup has not been confirmed.
+    #[serde(default)]
+    pub removal_recovery_pending: bool,
 }
 
 fn default_true() -> bool {
@@ -117,6 +132,9 @@ impl Default for Settings {
             blocked_site_stats_enabled: false,
             confirm_when_off_enabled: false,
             confirm_message: String::new(),
+            regex_domain_patterns_enabled: false,
+            removal_resistant_mode: false,
+            removal_recovery_pending: false,
         }
     }
 }

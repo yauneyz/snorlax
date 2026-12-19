@@ -9,7 +9,14 @@ import {
   newProfileId,
   nextProfileColor,
 } from '@talysman/shared';
-import { normalizeDomain, siblingsFor } from '@talysman/core/browser';
+import {
+  DOMAIN_IMPORT_MAX_BYTES,
+  isDomainPattern,
+  isRegexDomainPattern,
+  normalizeDomain,
+  parseDomainRules,
+  siblingsFor,
+} from '@talysman/core/browser';
 import { prepareDomainPaste } from '../lib/domainPaste.js';
 import { listInstalledApps } from '../lib/bridge.js';
 import { runCommand, saveProfile as saveProfileCommand } from '../lib/engine.js';
@@ -50,7 +57,8 @@ const SMART_FILTERING_ENABLED = productFeaturesForEnvironment(
 /** Page-level indicators follow the desktop app's signal color; profile colours stay in the switcher. */
 const BLOCKLIST_SIGNAL = desktopPaletteColor('signal');
 
-type FeedbackTarget = SectionId | 'profile' | 'blocked' | 'allowed' | 'picker';
+type DomainTarget = 'blocked' | 'allowed' | 'exceptions';
+type FeedbackTarget = SectionId | 'profile' | DomainTarget | 'picker';
 type Feedback = { message: string; error: boolean };
 
 function InlineFeedback({ feedback }: { feedback?: Feedback }) {
@@ -185,12 +193,19 @@ function EntryChip({
 }
 
 /** A website chip, with covered sibling hosts available on hover. */
-function DomainChip({ d, onRemove }: { d: string; onRemove: (d: string) => void }) {
-  const siblings = siblingsFor(d);
+function DomainChip({ d, onRemove, includeSiblings }: { d: string; onRemove: (d: string) => void; includeSiblings: boolean }) {
+  const siblings = !includeSiblings || isDomainPattern(d) ? [] : siblingsFor(d);
+  const detail = isRegexDomainPattern(d)
+    ? 'Regular expression, matched against each website address'
+    : isDomainPattern(d)
+      ? 'Wildcard: * matches anything'
+      : siblings.length > 0
+        ? `Also covers ${siblings.join(', ')}`
+        : undefined;
   return (
     <EntryChip
       label={d}
-      detail={siblings.length > 0 ? `Also covers ${siblings.join(', ')}` : undefined}
+      detail={detail}
       mono
       onRemove={() => onRemove(d)}
     />
@@ -211,14 +226,15 @@ function UpgradeLink({ onUpgrade }: { onUpgrade: () => void }) {
 }
 
 /**
- * One "Always block" / "Always allow" list, edited in place: add one, paste many, and a search box
- * once the list is long enough to need one.
+ * One "Always block" / "Always allow" list, edited in place: add one, paste many, import a file of
+ * rules (one per line), and a search box once the list is long enough to need one.
  */
 function DomainListEditor({
   title,
   hint,
   placeholder,
   domains,
+  includeSiblings = true,
   onAdd,
   onAddMany,
   onRemove,
@@ -231,6 +247,7 @@ function DomainListEditor({
   hint: string;
   placeholder: string;
   domains: string[];
+  includeSiblings?: boolean;
   onAdd: (d: string) => Promise<boolean>;
   onAddMany: (domains: string[]) => Promise<boolean>;
   onRemove: (d: string) => void;
@@ -244,6 +261,8 @@ function DomainListEditor({
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [pending, setPending] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInput = React.useRef<HTMLInputElement>(null);
   const limitId = React.useId();
   const searchable = domains.length > 8;
 
@@ -265,10 +284,7 @@ function DomainListEditor({
   }
 
   async function submitPaste() {
-    const parsed = pasteText
-      .split(/[\n,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parsed = parseDomainRules(pasteText);
     if (parsed.length === 0 || pending || limitReached) return;
     setPending(true);
     try {
@@ -276,6 +292,28 @@ function DomainListEditor({
         setPasteText('');
         setPasteOpen(false);
       }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function importFile(file: File | undefined) {
+    if (!file || pending || limitReached) return;
+    setImportError(null);
+    if (file.size > DOMAIN_IMPORT_MAX_BYTES) {
+      setImportError(`“${file.name}” is too large (the limit is ${DOMAIN_IMPORT_MAX_BYTES / 1024 / 1024} MB).`);
+      return;
+    }
+    setPending(true);
+    try {
+      const parsed = parseDomainRules(await file.text());
+      if (parsed.length === 0) {
+        setImportError(`No websites found in “${file.name}”.`);
+        return;
+      }
+      await onAddMany(parsed);
+    } catch (e) {
+      setImportError(`Could not read “${file.name}”: ${(e as Error).message}`);
     } finally {
       setPending(false);
     }
@@ -317,6 +355,11 @@ function DomainListEditor({
         </p>
       )}
       <InlineFeedback feedback={feedback} />
+      {importError && (
+        <p role="alert" className="mt-2 text-caption text-warn">
+          {importError}
+        </p>
+      )}
 
       {pasteOpen && (
         <div className="mt-2">
@@ -324,7 +367,7 @@ function DomainListEditor({
             rows={4}
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
-            placeholder={'One per line, or comma-separated\nreddit.com\nyoutube.com'}
+            placeholder={'One per line, or comma-separated\nreddit.com\n*.tiktok.com\nreddit.*'}
             disabled={limitReached || pending}
             autoFocus
             className="font-mono"
@@ -366,11 +409,30 @@ function DomainListEditor({
             Paste many
           </button>
         )}
+        <button
+          onClick={() => fileInput.current?.click()}
+          disabled={limitReached || pending}
+          title="A text file with one website or rule per line (hosts and adblock lists work too)"
+          className="shrink-0 text-caption font-medium text-slate-450 transition hover:text-slate-200 disabled:opacity-45"
+        >
+          Import file
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".txt,.list,.conf,.csv,.hosts,text/plain"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            void importFile(file);
+          }}
+        />
       </div>
 
       <div className="mt-3 flex max-h-[280px] flex-wrap items-start gap-1.5 overflow-y-auto">
         {filtered.map((d) => (
-          <DomainChip key={d} d={d} onRemove={onRemove} />
+          <DomainChip key={d} d={d} onRemove={onRemove} includeSiblings={includeSiblings} />
         ))}
         {filtered.length === 0 && (
           <p className="py-1 text-caption text-slate-500">
@@ -409,6 +471,8 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
   const keyPresent = useFocusStore((s) => s.keyPresent);
   const productLimits = useFocusStore((s) => s.productLimits);
   const aiMode = useFocusStore((s) => s.aiMode);
+  const regexEnabled = useFocusStore((s) => s.settings.regexDomainPatternsEnabled);
+  const patternHint = `subdomains included · * is a wildcard (reddit.*)${regexEnabled ? ' · /…/ is a regex' : ''}`;
   // Which profile the editor is pointed at. `null` shows the default profile. Remembered across
   // visits; a stale id (deleted profile) falls through to the default below.
   const [selectedId, setSelectedIdState] = useState<string | null>(readLastProfile);
@@ -420,8 +484,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
   const [openSection, setOpenSection] = useState<SectionId | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
-  // "Block everything" empties the allow list, so with sites on it the button asks once first.
-  const [confirmBlockAll, setConfirmBlockAll] = useState(false);
   const [appName, setAppName] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerLoading, setPickerLoading] = useState(false);
@@ -592,7 +654,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
 
   const toggleSection = (id: SectionId) => {
     setOpenSection((current) => (current === id ? null : id));
-    setConfirmBlockAll(false);
   };
 
   /** The hard-blocks switch: what happens to a site that's on neither list. */
@@ -616,9 +677,7 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
   }
 
   /** The whole internet, off. Keeps the block list (it's moot, and useful again later). */
-  function blockEverything(confirmed = false) {
-    if (policy.allowedDomains.length > 0 && !confirmed) return setConfirmBlockAll(true);
-    setConfirmBlockAll(false);
+  function blockEverything() {
     return save({
       ...policy,
       blockedDomains: SMART_FILTERING_ENABLED ? policy.blockedDomains : [],
@@ -627,15 +686,27 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     });
   }
 
-  async function addDomain(domain: string, target: 'blocked' | 'allowed') {
+  const premadeExceptions = policy.premadeExceptions ?? [];
+  function domainEditor(target: DomainTarget) {
+    if (target === 'exceptions') {
+      return { domains: premadeExceptions, max: null, full: false, options: { plainOnly: true } };
+    }
     const blocked = target === 'blocked';
-    const domains = blocked ? policy.blockedDomains : policy.allowedDomains;
-    const max = blocked ? maxBlocked : maxAllowed;
-    if (blocked ? blockedLimitReached : allowedLimitReached) {
+    return {
+      domains: blocked ? policy.blockedDomains : policy.allowedDomains,
+      max: blocked ? maxBlocked : maxAllowed,
+      full: blocked ? blockedLimitReached : allowedLimitReached,
+      options: { allowRegex: regexEnabled },
+    };
+  }
+
+  async function addDomain(domain: string, target: DomainTarget) {
+    const { domains, max, full, options } = domainEditor(target);
+    if (full) {
       setFeedback(target, `Free supports up to ${max} ${target} websites.`);
       return false;
     }
-    const normalized = normalizeDomain(domain);
+    const normalized = normalizeDomain(domain, options);
     if ('error' in normalized) {
       setFeedback(target, `Cannot add “${domain}”: ${normalized.error}.`);
       return false;
@@ -647,7 +718,8 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     return saveDomainList([...domains, normalized.domain], target);
   }
 
-  function saveDomainList(domains: string[], target: 'blocked' | 'allowed') {
+  function saveDomainList(domains: string[], target: DomainTarget) {
+    if (target === 'exceptions') return save({ ...policy, premadeExceptions: domains }, target);
     return save(
       {
         ...policy,
@@ -660,13 +732,11 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
     );
   }
 
-  async function addManyDomains(raw: string[], target: 'blocked' | 'allowed') {
-    const blocked = target === 'blocked';
-    const domains = blocked ? policy.blockedDomains : policy.allowedDomains;
-    const max = blocked ? maxBlocked : maxAllowed;
-    const count = blocked ? blockedEntryCount : domains.length;
+  async function addManyDomains(raw: string[], target: DomainTarget) {
+    const { domains, max, options } = domainEditor(target);
+    const count = target === 'blocked' ? blockedEntryCount : domains.length;
     const room = max === null ? Infinity : Math.max(0, max - count);
-    const { additions, duplicates, overLimit, invalid } = prepareDomainPaste(raw, domains, room);
+    const { additions, duplicates, overLimit, invalid, rejected } = prepareDomainPaste(raw, domains, room, options);
     setFeedback(target, null);
     if (additions.length > 0 && !(await saveDomainList([...domains, ...additions], target)))
       return false;
@@ -676,7 +746,8 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
         `Added ${additions.length}`,
         duplicates > 0 && `${duplicates} already listed or repeated`,
         overLimit > 0 && `${overLimit} over the Free limit`,
-        invalid > 0 && `${invalid} invalid`,
+        invalid > 0 &&
+          `${invalid} invalid${rejected[0] ? ` (“${rejected[0].value}”: ${rejected[0].reason})` : ''}`,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -887,7 +958,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
                     const choose = () => {
                       if (renaming) return;
                       setSelectedId(p.id);
-                      setConfirmBlockAll(false);
                       setMenuOpen(false);
                     };
                     return (
@@ -1164,7 +1234,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
                   aria-checked={on}
                   onClick={() => {
                     if (on && !(mode === 'allow' && unlisted === 'judge')) return;
-                    setConfirmBlockAll(false);
                     if (mode === 'internet') void blockEverything();
                     else void setUnlisted(mode);
                   }}
@@ -1189,26 +1258,6 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
                   ? 'Listed sites are blocked. The AI filter checks everything else.'
                   : 'Listed sites are blocked. Everything else is allowed.'}
           </p>
-          {confirmBlockAll && (
-            <div className="mt-3 rounded-lg border border-white/[0.10] p-3">
-              <p className="text-caption text-slate-300">
-                Block the internet and clear {plural(policy.allowedDomains.length, 'allowed site')}?
-              </p>
-              <div className="mt-2 flex gap-2">
-                <Button
-                  variant="ghost"
-                  onClick={() => setConfirmBlockAll(false)}
-                  className="px-3 py-1.5"
-                >
-                  Cancel
-                </Button>
-                <Button onClick={() => void blockEverything(true)} className="px-3 py-1.5">
-                  Confirm
-                </Button>
-              </div>
-            </div>
-          )}
-
           <InlineFeedback feedback={feedback.hard} />
 
           <div className="mt-4 grid gap-5">
@@ -1216,7 +1265,7 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
               <DomainListEditor
                 key={selected?.id}
                 title={SMART_FILTERING_ENABLED ? 'Always block' : 'Block list'}
-                hint="*.example.com covers subdomains"
+                hint={patternHint}
                 placeholder="reddit.com"
                 domains={policy.blockedDomains}
                 onAdd={addBlockedDomain}
@@ -1331,6 +1380,24 @@ export function Blocklists({ onUpgrade }: { onUpgrade: () => void }) {
               );
             })}
           </div>
+          {!premadeListsLocked && (
+            <div className="mt-4 border-t border-slate-800 pt-4">
+              <DomainListEditor
+                title="Exceptions"
+                hint="These domains and their subdomains skip all premade lists in this profile. Your other blocking rules still apply."
+                placeholder="example.com"
+                domains={premadeExceptions}
+                includeSiblings={false}
+                onAdd={(domain) => addDomain(domain, 'exceptions')}
+                onAddMany={(domains) => addManyDomains(domains, 'exceptions')}
+                onRemove={(domain) => saveDomainList(premadeExceptions.filter((d) => d !== domain), 'exceptions')}
+                max={null}
+                limitReached={false}
+                onUpgrade={onUpgrade}
+                feedback={feedback.exceptions}
+              />
+            </div>
+          )}
           {premadeListsLocked && (
             <Button onClick={onUpgrade} className="mt-3 px-4 py-1.5 text-caption">
               Upgrade to Pro

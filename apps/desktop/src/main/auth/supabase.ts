@@ -56,6 +56,9 @@ function getClient(): SupabaseClient {
       },
     });
     client.auth.onAuthStateChange((event) => {
+      // An hourly token refresh changes nothing the app shows. Treating it as an auth change
+      // used to drop the entitlement cache and re-pull entitlement + subscription every hour.
+      if (event === 'TOKEN_REFRESHED') return;
       if (event === 'PASSWORD_RECOVERY') passwordRecoveryPending = true;
       if (event === 'SIGNED_OUT') passwordRecoveryPending = false;
       authChangeListener?.();

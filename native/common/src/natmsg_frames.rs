@@ -147,6 +147,7 @@ pub fn state_frame(blocking: &Blocking, caps: &ExtensionCaps) -> Value {
         "allowedDomains": blocking.policy.allowed_domains,
         "defaultAction": blocking.resolve(blocking.policy.default_action),
         "enabledPremadeLists": blocking.policy.enabled_premade_lists,
+        "premadeExceptions": blocking.policy.premade_exceptions,
         "sites": sites,
         "universalSoftBlock": blocking.policy.universal_soft_block && blocking.smart_filtering_enabled,
         "judge": blocking.available_judge(),

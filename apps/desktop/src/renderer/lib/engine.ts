@@ -63,19 +63,52 @@ export async function armingOf(command: Command): Promise<string[]> {
   }
 }
 
-/** Thrown when the user declines the no-key "are you sure?". Empty message: nothing to show. */
+/** An empty allow list with a blocking default cuts off web access for apps, too. */
+export function blocksInternet(policy: ProfileConfig['policy']): boolean {
+  return policy.defaultAction === 'block' && policy.allowedDomains.length === 0;
+}
+
+// Detect the transition from the policy itself. The engine's arming list can be
+// empty for an inactive profile, and its display strings are not an API.
+function internetWarning(command: Command): string | undefined {
+  const { profiles, overrides } = useFocusStore.getState().engine;
+  if (command.type === 'upsertProfile') {
+    const next = command.profile;
+    const previous = profiles.find((p) => p.profile.id === next.id)?.profile.config.policy;
+    if (!blocksInternet(next.config.policy) || (previous && blocksInternet(previous))) return;
+    const count = previous?.allowedDomains.length ?? 0;
+    return count
+      ? `This clears ${count} allowed ${count === 1 ? 'site' : 'sites'} from “${next.name}”.`
+      : `This sets “${next.name}” to block every website.`;
+  }
+  if (command.type === 'setLatch' && command.on) {
+    const target = profiles.find((p) => p.profile.id === command.profileId);
+    if (target && !target.activation.active && blocksInternet(target.profile.config.policy)) {
+      return `Turning on “${target.profile.name}” will block every website.`;
+    }
+  }
+  if (command.type === 'reenableAll') {
+    const returning = new Set([
+      ...(overrides.allOff?.priorLatches ?? []),
+      ...(overrides.exempt?.priorLatches ?? []),
+      ...overrides.suppressed,
+      ...overrides.lockedBypass,
+    ].map((entry) => entry.profileId));
+    const target = profiles.find(({ profile, activation }) =>
+      blocksInternet(profile.config.policy) && (activation.paused || returning.has(profile.id)),
+    );
+    if (target) return `Resuming “${target.profile.name}” will block every website.`;
+  }
+}
+
+/** Declining a confirmation cancels the command without showing an error. */
 export const CANCELLED = 'CANCELLED';
 
-/**
- * Run a command. Without the key inserted, anything that would arm blocking the user couldn't
- * then undo asks first (and throws CANCELLED if they back out). On KEY_REQUIRED / LOCKED the
- * error message is rewritten from the engine's gate so the user sees exactly what is being
- * loosened.
- */
 export async function runCommand(command: Command): Promise<void> {
-  if (!useFocusStore.getState().keyPresent) {
-    const arming = await armingOf(command);
-    if (arming.length > 0 && !(await confirmArming(arming))) throw bridgeError(CANCELLED, '');
+  const warning = internetWarning(command);
+  const arming = useFocusStore.getState().keyPresent ? [] : await armingOf(command);
+  if ((warning || arming.length) && !(await confirmArming(arming, warning))) {
+    throw bridgeError(CANCELLED, '');
   }
   try {
     await request('applyCommand', { command });

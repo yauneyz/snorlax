@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// The innermost ancestor of `exe` whose name ends in ".app", if any.
-pub fn bundle_root(exe: &Path) -> Option<PathBuf> {
+pub fn bundle_root(exe: &Path) -> Option<&Path> {
     exe.ancestors()
         .skip(1)
         .find(|a| {
@@ -19,7 +19,6 @@ pub fn bundle_root(exe: &Path) -> Option<PathBuf> {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.to_ascii_lowercase().ends_with(".app"))
         })
-        .map(Path::to_path_buf)
 }
 
 /// CFBundleIdentifier from `<app_root>/Contents/Info.plist`, if readable.
@@ -32,24 +31,27 @@ pub fn read_bundle_id(app_root: &Path) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-/// Bundle id for a process executable path, cached per exe path. Executable paths recur every
-/// poll tick and Info.plist parsing is not free; negative results are cached too (bare binaries
-/// outside bundles stay bundle-less).
+/// Browser classification uses only the innermost bundle.
 pub fn bundle_id_for_exe(exe: &Path) -> Option<String> {
+    bundle_root(exe).and_then(cached_bundle_id)
+}
+
+/// Share one plist lookup across all executables belonging to this bundle.
+pub(crate) fn cached_bundle_id(root: &Path) -> Option<String> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let cache = cache.lock().unwrap();
-        if let Some(cached) = cache.get(exe) {
+        if let Some(cached) = cache.get(root) {
             return cached.clone();
         }
     }
-    let id = bundle_root(exe).and_then(|root| read_bundle_id(&root));
+    let id = read_bundle_id(root);
     let mut cache = cache.lock().unwrap();
     if cache.len() > 4096 {
         cache.clear();
     }
-    cache.insert(exe.to_path_buf(), id.clone());
+    cache.insert(root.to_path_buf(), id.clone());
     id
 }
 

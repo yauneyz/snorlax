@@ -68,13 +68,28 @@ async function attempt(label, step) {
   }
 }
 
+// Node refuses to spawn .cmd/.bat shims (pnpm.cmd, npm-installed CLIs) without a shell on
+// Windows (CVE-2024-27980), failing with `spawn EINVAL`. Shell mode joins argv with plain
+// spaces, so quote anything containing whitespace, as scripts/build.mjs does.
+const useShell = process.platform === 'win32';
+
+function windowsShellQuote(arg) {
+  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+}
+
+function spawnChild(command, args, options) {
+  return spawn(command, useShell ? args.map(windowsShellQuote) : args, {
+    ...options,
+    shell: useShell,
+  });
+}
+
 function run(command, args, options = {}) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, args, {
+    const child = spawnChild(command, args, {
       cwd: options.cwd ?? root,
       env: options.env ?? process.env,
       stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
-      shell: false,
     });
     setupChild = child;
 
@@ -112,11 +127,10 @@ function run(command, args, options = {}) {
 
 function startProcess(name, command, args, env = process.env) {
   announce(`starting ${name}`);
-  const child = spawn(command, args, {
+  const child = spawnChild(command, args, {
     cwd: root,
     env,
     stdio: 'inherit',
-    shell: false,
     detached: process.platform !== 'win32',
   });
   const record = processRecord(name, child);

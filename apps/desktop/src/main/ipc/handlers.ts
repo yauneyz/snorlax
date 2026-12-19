@@ -34,6 +34,7 @@ import {
   isLocalEntitlementEnabled,
   setDevEntitlementPlan,
   setLocalEntitlementEnabled,
+  watchForUpgrade,
 } from '../auth/subscription.js';
 import {
   getAuthStatus,
@@ -48,6 +49,7 @@ import {
 import {
   cancelSubscription,
   fetchSubscriptionDetail,
+  invalidateSubscriptionDetailCache,
   openBillingPortal,
   redeemCompCode,
   resumeSubscription,
@@ -92,7 +94,21 @@ export function broadcastAppEvent(event: AppEvent): void {
 /** Re-constrain service state to the current plan's limits (after sign-in / billing return). */
 export async function applyPlanLimitsNow(): Promise<void> {
   invalidateEntitlementCache();
+  invalidateSubscriptionDetailCache();
   if (activeService) await applyCurrentPlanLimits(activeService);
+}
+
+/**
+ * Entitlement is cached for a day, so a purchase has to be noticed actively: after a checkout
+ * opens (or its success deep link arrives), poll until the account shows Pro, then apply the
+ * new limits and tell renderers. Covers a webhook that trails the deep link and a deep link
+ * that never fires.
+ */
+export function watchForPurchase(): void {
+  watchForUpgrade(async () => {
+    await applyPlanLimitsNow();
+    broadcastAppEvent('entitlementChanged');
+  });
 }
 
 const FORWARDED_EVENTS: EventName[] = [
@@ -518,7 +534,11 @@ export async function registerIpcHandlers(ctx: HandlerContext): Promise<void> {
   ipcHandle(Channels.signOut, () => signOut());
 
   // --- billing ---
-  ipcHandle(Channels.startCheckout, (_e, price: CheckoutPrice) => startCheckout(price));
+  ipcHandle(Channels.startCheckout, async (_e, price: CheckoutPrice) => {
+    const result = await startCheckout(price);
+    if (result.ok) watchForPurchase();
+    return result;
+  });
   ipcHandle(Channels.openBillingPortal, () => openBillingPortal());
   ipcHandle(Channels.subscriptionDetail, () => fetchSubscriptionDetail());
   ipcHandle(Channels.cancelSubscription, async () => {

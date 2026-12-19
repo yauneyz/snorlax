@@ -18,6 +18,7 @@
 pub mod constants;
 pub mod core;
 pub mod enforce;
+pub mod harden;
 pub mod ipc;
 pub mod model;
 pub mod pairing;

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 // Fixed once the Trusted Signing account/profile exist — not secrets, safe to hardcode.
 // See az cli output from provisioning: resource group talysman-signing-rg, region eastus.
@@ -46,19 +46,12 @@ export function windowsReleaseEnvironment({ credentials = null, env = process.en
     );
   }
 
-  // The vendored Microsoft "TrustedSigning" pwsh module reads $env:localappdata — lowercase.
-  // pwsh's $env: is case-sensitive on Linux (unlike Windows), so cross-signing from Linux
-  // needs the exact-case var set or every NuGet-installed signing tool path resolves empty.
-  const localappdata =
-    env.localappdata || (process.platform === "linux" ? join(homedir(), ".cache", "trusted-signing") : "");
-
   return {
     ...env,
     AZURE_TENANT_ID: tenantId,
     AZURE_CLIENT_ID: clientId,
     AZURE_CLIENT_SECRET: clientSecret,
     AZURE_SIGNING_PUBLISHER_NAME: publisherName,
-    ...(localappdata ? { localappdata } : {}),
   };
 }
 
@@ -72,48 +65,95 @@ export function windowsSigningAvailable(env = process.env) {
   );
 }
 
-/**
- * Sign arbitrary files via Azure Trusted Signing, the same PowerShell module
- * (`Invoke-TrustedSigning`) electron-builder's own WindowsSignAzureManager uses for the app exe
- * and NSIS installer. Needed because that built-in pass only walks the top-level app exe plus
- * resources/app.asar.unpacked and resources/swiftshader — it never signs extraResources like
- * resources/bin, where scripts/build-native.mjs stages the native service binaries. Always
- * requests a timestamp: an unsigned-after-expiry binary is exactly the failure this exists to
- * avoid, and Trusted Signing's leaf certs are short-lived (~3 days) by design.
- */
-export async function signNativeWindowsBinaries(filePaths, env = process.env) {
-  if (filePaths.length === 0) return;
-  // Matches app-builder-lib's VmManager: prefer pwsh (PowerShell Core) when present, since
-  // that's what's available for Linux-hosted cross-signing; native Windows CI has both.
-  const ps = process.platform === "win32" ? "powershell.exe" : "pwsh";
+// ---------------------------------------------------------------------------------------------
+// Linux-hosted signing. electron-builder's azureSignOptions signer drives the TrustedSigning pwsh
+// module, which shells out to signtool.exe plus Azure's .NET signing dlib: Windows-only. jsign speaks the Trusted Signing REST API
+// directly (--storetype TRUSTEDSIGNING), so cross-builds sign with it instead: the NSIS
+// installer/app exe via electron-builder's win.signtoolOptions.sign hook
+// (scripts/sign-windows-jsign.mjs, wired in build.mjs), which electron-builder also calls for
+// every .exe in extraResources (resources/bin).
 
-  execFileSync(
-    ps,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser; " +
-        "Install-Module -Name TrustedSigning -MinimumVersion 0.5.0 -Force -Repository PSGallery -Scope CurrentUser",
-    ],
-    { stdio: "inherit", env },
+export const JSIGN_SIGN_HOOK = new URL("../sign-windows-jsign.mjs", import.meta.url).pathname;
+
+const TIMESTAMP_URL = "http://timestamp.acs.microsoft.com";
+let cachedToken = null;
+
+async function trustedSigningAccessToken(env) {
+  if (cachedToken && cachedToken.expiresAt - Date.now() > 5 * 60_000) return cachedToken.value;
+  const response = await fetch(
+    `https://login.microsoftonline.com/${encodeURIComponent(env.AZURE_TENANT_ID)}/oauth2/v2.0/token`,
+    {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: env.AZURE_CLIENT_ID,
+        client_secret: env.AZURE_CLIENT_SECRET,
+        scope: "https://codesigning.azure.net/.default",
+      }),
+    },
   );
-
-  for (const filePath of filePaths) {
-    execFileSync(
-      ps,
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `Invoke-TrustedSigning -Endpoint '${TRUSTED_SIGNING_ENDPOINT}' ` +
-          `-CodeSigningAccountName '${TRUSTED_SIGNING_ACCOUNT}' ` +
-          `-CertificateProfileName '${TRUSTED_SIGNING_CERTIFICATE_PROFILE}' ` +
-          `-Files '${filePath}' -TimestampRfc3161 'http://timestamp.acs.microsoft.com' ` +
-          "-TimestampDigest SHA256 -FileDigest SHA256",
-      ],
-      { stdio: "inherit", env },
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.access_token) {
+    throw new Error(
+      `Azure token request for Trusted Signing failed (${response.status}): ` +
+        `${body.error_description || body.error || "no access_token in response"}`,
     );
-    console.log(`  signed ${filePath}`);
   }
+  cachedToken = { value: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 };
+  return cachedToken.value;
+}
+
+let cachedJsign = null;
+
+function jsignBinary(env) {
+  if (cachedJsign) return cachedJsign;
+  const onPath = (env.PATH ?? "")
+    .split(delimiter)
+    .map((dir) => join(dir, "jsign"))
+    .find((candidate) => existsSync(candidate));
+  if (onPath) return (cachedJsign = onPath);
+  try {
+    const out = execFileSync("nix", ["build", "--no-link", "--print-out-paths", "nixpkgs#jsign"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    })
+      .trim()
+      .split("\n")[0];
+    return (cachedJsign = join(out, "bin", "jsign"));
+  } catch {
+    throw new Error("Signing Windows binaries off Windows needs jsign (https://ebourg.github.io/jsign/) on PATH.");
+  }
+}
+
+/** Authenticode-sign (SHA-256, RFC 3161 timestamped) via jsign + Azure Trusted Signing. */
+export async function signWithJsign(filePaths, env = process.env) {
+  if (filePaths.length === 0) return;
+  if (!windowsSigningAvailable(env)) {
+    throw new Error("Azure Trusted Signing credentials are incomplete; refusing to sign.");
+  }
+  const token = await trustedSigningAccessToken(env);
+  const jsign = jsignBinary(env);
+  execFileSync(
+    jsign,
+    [
+      "--storetype",
+      "TRUSTEDSIGNING",
+      "--keystore",
+      new URL(TRUSTED_SIGNING_ENDPOINT).host,
+      "--storepass",
+      "env:TALYSMAN_TRUSTED_SIGNING_TOKEN",
+      "--alias",
+      `${TRUSTED_SIGNING_ACCOUNT}/${TRUSTED_SIGNING_CERTIFICATE_PROFILE}`,
+      "--alg",
+      "SHA-256",
+      "--tsaurl",
+      TIMESTAMP_URL,
+      "--tsmode",
+      "RFC3161",
+      "--replace",
+      ...filePaths,
+    ],
+    { stdio: "inherit", env: { ...env, TALYSMAN_TRUSTED_SIGNING_TOKEN: token } },
+  );
+  for (const filePath of filePaths) console.log(`  signed ${filePath}`);
 }

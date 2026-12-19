@@ -25,7 +25,7 @@ function setAnonCookie(response: NextResponse, anonId: string): NextResponse {
   return response;
 }
 
-function apiResponseWithAnonId(request: NextRequest): NextResponse {
+function anonIdOnly(request: NextRequest): NextResponse {
   const existing = parseAnonId(request.cookies.get(ANALYTICS_ANON_COOKIE)?.value);
   if (existing) return NextResponse.next();
 
@@ -44,8 +44,11 @@ export async function middleware(request: NextRequest) {
 
   // Assets skip entirely. API handlers do their own auth, but analytics and download API
   // requests still need the anonymous identity without paying for entitlement round trips.
+  // Marketing pages are the same: they are statically rendered (the header resolves the
+  // signed-in state in the browser), so a Supabase round trip here would buy nothing and
+  // was the bulk of the project's Active CPU — every crawler hit paid for it.
   if (kind === "asset") return NextResponse.next();
-  if (kind === "api") return apiResponseWithAnonId(request);
+  if (kind === "api" || kind === "marketing") return anonIdOnly(request);
 
   const anonId =
     parseAnonId(request.cookies.get(ANALYTICS_ANON_COOKIE)?.value) ?? mintAnonId();
@@ -58,7 +61,10 @@ export async function middleware(request: NextRequest) {
 
   let subscribed = false;
   let graceCookie: string | null | undefined;
-  if (user) {
+  // Only app routes gate on entitlement; auth pages just need to know whether a session exists.
+  if (kind !== "app") {
+    // Leave the grace cookie alone.
+  } else if (user) {
     const existingGrace = request.cookies.get(ENTITLEMENT_GRACE_COOKIE)?.value;
     try {
       const entitlement = await getUserEntitlement({ db: client, userId: user.id });
@@ -129,9 +135,6 @@ export async function middleware(request: NextRequest) {
     return finish(response());
   }
 
-  // marketing: always browsable, logged in or not. The header shows a Dashboard link for
-  // signed-in visitors, so `/` no longer bounces them to /app (that left no way back to
-  // the guides and other pages short of typing a URL).
   return finish(response());
 }
 

@@ -546,15 +546,25 @@ fn streaks_are_per_profile_so_a_toggled_one_never_resets_the_kept_one() {
 }
 
 #[test]
-fn turning_a_profile_off_without_the_key_just_ends_its_run() {
-    let mut ctx = at(10, 0);
-    let mut e = engine_with(vec![("a", blocks(&["reddit.com"])), ("b", blocks(&["x.com"]))], &ctx);
+fn losing_the_key_cannot_end_a_commitment_but_a_scheduled_stop_ends_its_run() {
+    let ctx = at(10, 0);
+    let mut end = at(24 * 4 + 10, 0);
+    end.has_paired_keys = false;
+    let mut b = blocks(&["x.com"]);
+    b.one_shots.push(OneShotEvent {
+        id: "off".into(), at_ms: end.now.epoch_ms, action: OnOff::Off, fired_at_ms: None,
+    });
+    let mut e = engine_with(vec![("a", blocks(&["reddit.com"])), ("b", b)], &ctx);
     on(&mut e, "a", &ctx);
     on(&mut e, "b", &ctx);
-    ctx = at(24 * 4 + 10, 0);
-    ctx.has_paired_keys = false;
+    let mut before = at(24 * 4 + 9, 59);
+    before.has_paired_keys = false;
+    let off = Command::SetLatch { profile_id: "b".into(), on: false };
+    assert_eq!(err_code(e.apply(off, Auth::None, &before)), codes::KEY_REQUIRED);
+    assert!(hard(&e, "x.com", &before));
+    let ctx = end;
     e.tick(&ctx);
-    e.apply(Command::SetLatch { profile_id: "b".into(), on: false }, Auth::None, &ctx).unwrap();
+    assert!(!hard(&e, "x.com", &ctx));
     assert_eq!(e.profile_streak("a", &ctx).current_days, 4);
     let b = e.profile_streak("b", &ctx);
     assert_eq!((b.current_days, b.best_days, b.last_break_local_date), (0, 4, None));
@@ -735,4 +745,42 @@ fn emergency_unlocks_can_be_switched_off_with_the_key() {
     assert!(e.snapshot(&ctx).emergency_enabled);
     e.apply(Command::EmergencyUnlock, Auth::None, &ctx).unwrap();
     assert!(!hard(&e, "reddit.com", &ctx));
+}
+
+#[test]
+fn immediate_and_backdated_off_events_are_relaxations() {
+    let ctx = at(10, 0);
+    let mut e = engine_with(vec![("a", blocks(&["reddit.com"]))], &ctx);
+    on(&mut e, "a", &ctx);
+    for delta in [0, -MINUTE_MS] {
+        let mut config = blocks(&["reddit.com"]);
+        config.one_shots.push(OneShotEvent {
+            id: "off".into(), at_ms: ctx.now.epoch_ms + delta, action: OnOff::Off, fired_at_ms: None,
+        });
+        let cmd = Command::UpsertProfile { profile: input("a", config) };
+        assert!(matches!(e.gate(&cmd, &ctx), Gate::NeedsKey { .. }));
+        assert_eq!(err_code(e.apply(cmd, Auth::None, &ctx)), codes::KEY_REQUIRED);
+    }
+    assert!(e.tick(&at(10, 1)).effective.active());
+}
+
+#[test]
+fn locked_edits_ratchet_even_with_a_key_and_after_reload() {
+    let ctx = at(10, 0);
+    let mut config = blocks(&["reddit.com"]);
+    config.schedule.push(window("lock", "09:00", "11:00", true));
+    let mut e = engine_with(vec![("a", config.clone())], &ctx);
+    let edit = |config| Command::UpsertProfile { profile: input("a", config) };
+    let mut tighter = config.clone();
+    tighter.policy.apps.push(AppRef {
+        windows_image_name: Some("Game.EXE".into()), label: "Game".into(), ..Default::default()
+    });
+    e.apply(edit(tighter.clone()), Auth::None, &ctx).unwrap();
+    let mut e = Engine::new(e.state);
+    assert_eq!(err_code(e.apply(edit(config.clone()), KEY(), &ctx)), codes::LOCKED);
+    tighter.one_shots.push(OneShotEvent {
+        id: "off".into(), at_ms: ctx.now.epoch_ms, action: OnOff::Off, fired_at_ms: None,
+    });
+    assert_eq!(err_code(e.apply(edit(tighter), KEY(), &ctx)), codes::LOCKED);
+    e.apply(edit(config), KEY(), &at(11, 0)).unwrap();
 }

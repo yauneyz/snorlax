@@ -45,12 +45,10 @@ pub fn is_app_blocked(policy: &Policy, image_name: &str) -> bool {
 
 /// The blocklist entry a running process matches, if any.
 pub fn blocked_app<'a>(policy: &'a Policy, image_name: &str) -> Option<&'a crate::model::AppRef> {
-    let name = image_name.to_ascii_lowercase();
     policy.apps.iter().find(|a| {
         a.windows_image_name
             .as_deref()
-            .map(|n| n.eq_ignore_ascii_case(&name))
-            .unwrap_or(false)
+            .is_some_and(|n| talysman_common::policy_match::executable_name_matches(n, image_name))
     })
 }
 

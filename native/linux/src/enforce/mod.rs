@@ -239,8 +239,10 @@ impl EnforceShared {
     /// by `defaultAction` need no resolution — `nft.rs` enforces the default at the port level.
     pub fn resolver_targets(&self) -> Vec<String> {
         let policy = self.policy_snapshot();
-        let mut targets = policy.blocked_domains.clone();
-        targets.extend(policy.allowed_domains.iter().cloned());
+        // Glob/regex entries name no concrete host to resolve; the per-query layers enforce them.
+        let plain = |p: &&String| talysman_common::policy_match::is_plain_domain(p);
+        let mut targets: Vec<String> = policy.blocked_domains.iter().filter(plain).cloned().collect();
+        targets.extend(policy.allowed_domains.iter().filter(plain).cloned());
         targets.extend(policy.site_network_domains());
         targets
     }

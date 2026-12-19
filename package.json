@@ -1,7 +1,7 @@
 {
   "name": "talysman",
   "desktopName": "com.talysman.app.desktop",
-  "version": "0.11.0",
+  "version": "0.15.0",
   "private": true,
   "description": "Talysman — a USB-key-gated distraction blocker (Electron UI + privileged native service).",
   "packageManager": "pnpm@11.15.0",
@@ -9,6 +9,7 @@
     "node": ">=22.23.4"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "dev": "node scripts/dev.mjs",
     "dev:dummy": "node scripts/dev.mjs --dummy",
     "dev:mock": "cross-env TALYSMAN_PIPE=talysman-dev TALYSMAN_USE_MOCK_SERVICE=true node scripts/dev.mjs",

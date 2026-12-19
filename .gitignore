@@ -107,3 +107,30 @@ apps/web/comp_codes_*.txt
 marketing/emails/
 .env.vercel
 .vercel
+
+# Short-form marketing renders (large media; kept local only)
+marketing/short-form/videos/
+__pycache__/
+marketing/short-form/pipeline/fonts/
+
+# Raw footage, audio, photo dumps and archives anywhere under marketing/
+# (phone clips run hundreds of MB; GitHub rejects >100 MB files). Scripts,
+# notes and small reference images stay tracked. Already-tracked files are
+# unaffected. .githooks/pre-commit also blocks any staged file over 10 MB.
+marketing/**/*.[mM][pP]4
+marketing/**/*.[mM][oO][vV]
+marketing/**/*.[mM][kK][vV]
+marketing/**/*.[wW][eE][bB][mM]
+marketing/**/*.[aA][vV][iI]
+marketing/**/*.[wW][aA][vV]
+marketing/**/*.[mM][pP]3
+marketing/**/*.[mM]4[aA]
+marketing/**/*.[hH][eE][iI][cC]
+marketing/**/*.[dD][nN][gG]
+marketing/**/*.zip
+marketing/**/*.7z
+marketing/**/*.tar*
+marketing/**/footage/
+marketing/**/Photos-*/
+# Pixel/phone camera dumps, wherever they land
+PXL_*

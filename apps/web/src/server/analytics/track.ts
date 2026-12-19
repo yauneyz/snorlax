@@ -275,7 +275,7 @@ export async function track(input: TrackInput): Promise<void> {
     const occurredAt = clampOccurredAt(input.occurredAt, input.source);
     const idempotencyKey = deriveIdempotencyKey(input);
 
-    const { error } = await db.from("analytics_events").insert({
+    const row = {
       event: input.event,
       occurred_at: occurredAt,
       anon_id: input.anonId ?? null,
@@ -291,17 +291,29 @@ export async function track(input: TrackInput): Promise<void> {
       country: input.attribution?.country ?? null,
       props: input.props ?? {},
       idempotency_key: idempotencyKey,
-    });
+    };
 
-    // 23505 is the unique violation on idempotency_key: a replayed desktop flush, or a
-    // once-per-person event firing from its second call site. Both are successes for Supabase,
-    // which is what the idempotency key is for — but PostHog has no equivalent dedup, so this
-    // duplicate must not fan out there too, or PostHog counts would inflate past Supabase's.
-    if (error) {
-      if (error.code !== "23505") {
-        throw new Error(`analytics_events insert failed: ${error.message}`);
-      }
+    // A keyed event that's already stored -- a replayed desktop flush, or a once-per-person
+    // event firing from its second call site -- is a success for Supabase, which is what the
+    // idempotency key is for. ON CONFLICT DO NOTHING keeps it out of the Postgres error log
+    // (a plain insert logged a 23505 every time); an empty RETURNING says it was a duplicate.
+    // PostHog has no equivalent dedup, so a duplicate must not fan out there too, or PostHog
+    // counts would inflate past Supabase's.
+    let inserted: boolean;
+    if (idempotencyKey) {
+      const { data, error } = await db
+        .from("analytics_events")
+        .upsert(row, { onConflict: "idempotency_key", ignoreDuplicates: true })
+        .select("idempotency_key");
+      if (error) throw new Error(`analytics_events insert failed: ${error.message}`);
+      inserted = (data?.length ?? 0) > 0;
     } else {
+      const { error } = await db.from("analytics_events").insert(row);
+      if (error) throw new Error(`analytics_events insert failed: ${error.message}`);
+      inserted = true;
+    }
+
+    if (inserted) {
       await fanoutToPosthog(input);
       // Only on a fresh row, so a replayed desktop flush or a retried webhook can't re-push.
       if (MILESTONE_PUSH_EVENTS.has(input.event) && (await isFirstForPerson(db, input, personId))) {

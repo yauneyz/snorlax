@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import {
   checkoutPriceSchema,
   formatPriceUsd,
@@ -19,11 +19,6 @@ import { trackEvent } from "@/lib/analytics/posthog-client";
 type Props = {
   freeFeatures: string[];
   proFeatures: string[];
-  /** Whether to advertise the trial. Server-checked; Checkout re-checks authoritatively. */
-  trialAvailable: boolean;
-  /** Set when the visitor already has Pro — the recurring CTA becomes a no-op label. */
-  alreadyPro?: boolean;
-  alreadyLifetime?: boolean;
 };
 
 type RecurringPrice = Extract<CheckoutPrice, "monthly" | "yearly">;
@@ -39,15 +34,19 @@ function checkoutFromParam(value: string | null): CheckoutPrice | null {
   return parsed.success ? parsed.data : null;
 }
 
-export function PricingPlans({ freeFeatures, proFeatures, trialAvailable, alreadyPro, alreadyLifetime }: Props) {
+export function PricingPlans({ freeFeatures, proFeatures }: Props) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const requestedPrice = checkoutFromParam(searchParams.get("plan"));
+  // Read in the browser (not useSearchParams) so the page prerenders with the plans in its HTML.
+  const [requestedPrice, setRequestedPrice] = useState<CheckoutPrice | null>(null);
 
   // Annual leads: it is the better deal and the one the page argues for.
-  const [cycle, setCycle] = useState<RecurringPrice>(
-    requestedPrice === "monthly" || requestedPrice === "yearly" ? requestedPrice : "yearly",
-  );
+  const [cycle, setCycle] = useState<RecurringPrice>("yearly");
+
+  useEffect(() => {
+    const requested = checkoutFromParam(new URLSearchParams(window.location.search).get("plan"));
+    if (requested === "monthly" || requested === "yearly") setCycle(requested);
+    setRequestedPrice(requested);
+  }, []);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ price: CheckoutPrice; message: string } | null>(null);
 
@@ -97,7 +96,7 @@ export function PricingPlans({ freeFeatures, proFeatures, trialAvailable, alread
   // new `startCheckout` identity) can never fire a second redirect.
   const resumed = useRef(false);
   useEffect(() => {
-    if (!requestedPrice || (requestedPrice === "lifetime" ? alreadyLifetime : alreadyPro) || resumed.current) return;
+    if (!requestedPrice || resumed.current) return;
     resumed.current = true;
     let cancelled = false;
     void (async () => {
@@ -107,17 +106,11 @@ export function PricingPlans({ freeFeatures, proFeatures, trialAvailable, alread
     return () => {
       cancelled = true;
     };
-  }, [requestedPrice, alreadyPro, alreadyLifetime, startCheckout]);
+  }, [requestedPrice, startCheckout]);
 
   const isAnnual = cycle === "yearly";
 
-  const proCta = alreadyPro
-    ? "You're on Pro"
-    : trialAvailable
-      ? `Try Pro free for ${PRO_TRIAL_DAYS} days`
-      : isAnnual
-        ? "Subscribe annually"
-        : "Subscribe monthly";
+  const proCta = `Try Pro free for ${PRO_TRIAL_DAYS} days`;
 
   return (
     <div className="plans">
@@ -198,21 +191,13 @@ export function PricingPlans({ freeFeatures, proFeatures, trialAvailable, alread
           type="button"
           className="plan__cta plan__cta--primary"
           onClick={() => startCheckout(cycle)}
-          disabled={pending || alreadyPro}
+          disabled={pending}
         >
           {pending ? "Loading…" : proCta}
         </button>
         <p className="plan__footnote">
-          {alreadyPro ? (
-            <>Manage billing from your account page.</>
-          ) : trialAvailable ? (
-            <>
-              Card required to start · nothing charged for {PRO_TRIAL_DAYS} days · cancel during the
-              trial and you pay nothing
-            </>
-          ) : (
-            <>Cancel anytime · you keep Pro until the period you paid for ends</>
-          )}
+          Card required to start · nothing charged for {PRO_TRIAL_DAYS} days · cancel during the
+          trial and you pay nothing
         </p>
         {error && error.price !== "lifetime" ? <p className="plan__error">{error.message}</p> : null}
       </article>
@@ -236,12 +221,12 @@ export function PricingPlans({ freeFeatures, proFeatures, trialAvailable, alread
           type="button"
           className="plan__cta"
           onClick={() => startCheckout("lifetime")}
-          disabled={pending || alreadyLifetime}
+          disabled={pending}
         >
-          {pending ? "Loading…" : alreadyLifetime ? "Lifetime access active" : "Get lifetime access"}
+          {pending ? "Loading…" : "Get lifetime access"}
         </button>
         <p className="plan__footnote">
-          {alreadyLifetime ? <>Your lifetime access is active.</> : <>Pay once · yours forever</>}
+          Pay once · yours forever
         </p>
         {error?.price === "lifetime" ? <p className="plan__error">{error.message}</p> : null}
       </article>

@@ -48,6 +48,16 @@ export interface Settings {
   confirmWhenOffEnabled: boolean;
   /** Custom text for that prompt; empty shows `DEFAULT_CONFIRM_MESSAGE`. */
   confirmMessage: string;
+  /**
+   * Authoring opt-in: block/allow list entries written as `/…/` are taken as regular expressions
+   * (plain domains and `*` wildcards always work). Enforcement honors a regex entry either way, so
+   * turning this off never loosens anything. Never key-gated. Default off.
+   */
+  regexDomainPatternsEnabled: boolean;
+  /** Windows-only opt-in. Check removalRecoveryPending before displaying Off. */
+  removalResistantMode: boolean;
+  /** Older services omit this field. */
+  removalRecoveryPending?: boolean;
 }
 
 /** The "are you sure?" prompt's text when the user hasn't written their own. */
@@ -63,4 +73,6 @@ export const DEFAULT_SETTINGS: Settings = {
   blockedSiteStatsEnabled: false,
   confirmWhenOffEnabled: false,
   confirmMessage: '',
+  regexDomainPatternsEnabled: false,
+  removalResistantMode: false,
 };

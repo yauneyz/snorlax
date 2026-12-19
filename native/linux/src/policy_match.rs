@@ -45,17 +45,8 @@ pub fn is_app_blocked(policy: &Policy, image_name: &str) -> bool {
 
 /// The blocklist entry a running process matches, if any.
 pub fn blocked_app<'a>(policy: &'a Policy, image_name: &str) -> Option<&'a crate::model::AppRef> {
-    let name = image_name.to_ascii_lowercase();
     policy.apps.iter().find(|a| {
-        a.linux_process_name
-            .as_deref()
-            .map(|n| n.eq_ignore_ascii_case(&name))
-            .or_else(|| {
-                a.windows_image_name
-                    .as_deref()
-                    .map(|n| n.trim_end_matches(".exe").eq_ignore_ascii_case(&name))
-            })
-            .unwrap_or(false)
+        talysman_common::policy_match::unix_name_matches(a, image_name)
     })
 }
 
@@ -74,6 +65,7 @@ mod restrictiveness_tests {
             apps: vec![],
             enabled_premade_lists: vec![],
             sites: Default::default(),
+            premade_exceptions: Vec::new(),
             universal_soft_block: false,
         }
     }
@@ -88,6 +80,7 @@ mod restrictiveness_tests {
             apps: vec![],
             enabled_premade_lists: vec![],
             sites: Default::default(),
+            premade_exceptions: Vec::new(),
             universal_soft_block: false,
         }
     }
@@ -102,6 +95,7 @@ mod restrictiveness_tests {
             apps: vec![],
             enabled_premade_lists: vec![],
             sites: Default::default(),
+            premade_exceptions: Vec::new(),
             universal_soft_block: false,
         }
     }

@@ -17,6 +17,10 @@ use crate::state::PersistentState;
 
 const PRESENCE_POLL: Duration = Duration::from_secs(3);
 
+/// Removal-Resistant Mode self-heal cadence: while the mode is on, hardening is re-asserted
+/// (idempotently) this often; off + marker lingering triggers an undo.
+const HARDEN_REASSERT: Duration = Duration::from_secs(60);
+
 async fn wait_for_state_change(events: &mut broadcast::Receiver<Value>) {
     loop {
         match events.recv().await {
@@ -32,14 +36,22 @@ async fn wait_for_state_change(events: &mut broadcast::Receiver<Value>) {
 /// Async entry point. Runs until `shutdown` flips to true.
 pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
     let _ = crate::paths::ensure_data_dir();
-    crate::enforce::extension_policy::install();
 
-    let state = PersistentState::load();
+    // Restart path ordering matters: after a kill the WinDivert layers are gone until the threads
+    // below reopen them. Re-arm (cheap: the firewall rules are applied in the background), seed
+    // the last resolver pass so the first IP-drop filter has real IPs, then start the engines.
+    // Anything slower (manifest repair) waits until enforcement is back up.
+    let mut state = PersistentState::load();
+    // Surface interrupted recovery even if the primary settings file was lost.
+    if !state.settings.removal_resistant_mode && crate::harden::is_hardened() {
+        state.settings.removal_recovery_pending = true;
+    }
     let store = SecureStore::load();
     let shared = Arc::new(EnforceShared::new(crate::model::Policy::default(), false));
 
     let core = Arc::new(Mutex::new(Core::new(state, store, shared.clone())));
     core.lock().await.rearm_on_boot();
+    enforce::resolve::seed_from_cache(&shared);
 
     // The WinDivert packet engines run on dedicated OS threads (WinDivert recv is blocking). They
     // self-gate on focus_active and are cleaned up on process exit.
@@ -64,6 +76,10 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
         let shutdown = shutdown.clone();
         std::thread::spawn(move || enforce::resolve::run_resolver(shared, shutdown));
     }
+
+    // Repair the native-messaging manifests on every start (package moves and browser updates can
+    // stale them). Done after the engines are up so it never delays re-arming after a kill.
+    crate::enforce::extension_policy::install();
 
     // One process snapshot feeds both app blocking and the browser dead-man's switch.
     {
@@ -112,6 +128,46 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
                     _ = sd.changed() => { if *sd.borrow() { break; } }
                     _ = tokio::time::sleep(PRESENCE_POLL) => {}
                     _ = wait_for_state_change(&mut events) => {}
+                }
+            }
+        });
+    }
+
+    // Removal-Resistant Mode self-heal: while the mode is on, re-assert hardening every cycle
+    // (idempotent — service DACL, start type, SafeBoot keys); if the mode is off but the harden
+    // marker lingers (a half-failed apply, or an out-of-band state edit), undo it. The IPC setter
+    // applies/undoes immediately; this loop is the safety net.
+    {
+        let core = core.clone();
+        let mut sd = shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                // Read the intent into a local and drop the guard before the harden calls — they
+                // spawn subprocesses (reg.exe, occasionally PowerShell) and must not run while
+                // holding the Core lock.
+                // Acquire in the same order as disable. Never queue stale work behind cleanup.
+                let result = {
+                    let state = core.lock().await;
+                    let mode_on = state.state.settings.removal_resistant_mode;
+                    let pending = state.state.settings.removal_recovery_pending;
+                    let transition = crate::harden::TRANSITION.try_lock();
+                    drop(state);
+                    if pending || transition.is_err() {
+                        Ok(())
+                    } else if mode_on {
+                        crate::harden::apply()
+                    } else if crate::harden::is_hardened() {
+                        crate::harden::undo()
+                    } else {
+                        Ok(())
+                    }
+                };
+                if let Err(e) = result {
+                    tracing::warn!("removal-resistant self-heal failed: {e:#}");
+                }
+                tokio::select! {
+                    _ = sd.changed() => { if *sd.borrow() { break; } }
+                    _ = tokio::time::sleep(HARDEN_REASSERT) => {}
                 }
             }
         });
@@ -183,6 +239,11 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
             const PROBE: Duration = Duration::from_secs(30);
             const STUCK_AFTER: Duration = Duration::from_secs(30);
             const REPEAT_EVERY: Duration = Duration::from_secs(300);
+            // Five consecutive busy probes. Nothing legitimately holds the lock this long, and a
+            // wedged service keeps enforcing a frozen state while ignoring schedules, overrides and
+            // the UI. Exiting hands recovery to the supervisor (SCM / systemd / launchd), which
+            // restarts us immediately and re-arms from the persisted state.
+            const RESTART_AFTER: Duration = Duration::from_secs(120);
             let mut busy_since: Option<Instant> = None;
             let mut last_report: Option<Instant> = None;
             loop {
@@ -207,6 +268,10 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
                              will connect to the IPC endpoint but every request will time out",
                             since.elapsed()
                         );
+                    }
+                    if since.elapsed() >= RESTART_AFTER {
+                        tracing::error!("core lock still held after {:?}; exiting so the supervisor restarts the service", since.elapsed());
+                        std::process::exit(1);
                     }
                 }
             }

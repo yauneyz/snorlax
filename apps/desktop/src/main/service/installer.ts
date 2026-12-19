@@ -32,6 +32,19 @@ function powershellSingleQuote(value: string): string {
   return value.replace(/'/g, "''");
 }
 
+export function windowsServiceError(error: unknown): Error {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const message = String(code) === '1223'
+    ? 'Administrator approval was cancelled. Reopen Talysman and approve the Windows prompt to repair blocking.'
+    : `Talysman could not set up its background service (code ${code ?? 'unknown'}). Blocking may be unavailable.`;
+  return new Error(message, { cause: error });
+}
+
+function trackInstallFailure(phase: 'setup' | 'repair' | 'upgrade', error: unknown): void {
+  const reason = isElevationCancelled(error) ? 'user_cancelled' : error instanceof Error ? error.message : String(error);
+  track('service_install_failed', { platform: analyticsPlatform(), phase, reason: reason.slice(0, 256) });
+}
+
 /** Run the packaged controller with OS-native elevation and wait for it to finish. */
 export async function runElevatedServiceCommand(subcommand: 'install' | 'uninstall'): Promise<void> {
   const controller = bundledServiceController();
@@ -42,13 +55,19 @@ export async function runElevatedServiceCommand(subcommand: 'install' | 'uninsta
   if (process.platform === 'win32') {
     const quoted = powershellSingleQuote(controller);
     const script =
-      `$process = Start-Process -FilePath '${quoted}' -ArgumentList '${subcommand}' ` +
-      `-Verb RunAs -Wait -PassThru; exit $process.ExitCode`;
-    await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { windowsHide: true },
-    );
+      `try { $process = Start-Process -FilePath '${quoted}' -ArgumentList '${subcommand}' ` +
+      '-Verb RunAs -Wait -PassThru -ErrorAction Stop; exit $process.ExitCode } ' +
+      'catch { $e = $_.Exception.GetBaseException(); if ($e.NativeErrorCode) { exit $e.NativeErrorCode }; exit 1 }';
+    try {
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+        { windowsHide: true },
+      );
+    } catch (error) {
+      logger.error('[installer] Windows service command failed', error);
+      throw windowsServiceError(error);
+    }
     return;
   }
 
@@ -87,7 +106,7 @@ async function waitForServiceVersion(service: ServiceConnection, expectedVersion
 /** The user dismissed the OS administrator prompt (macOS osascript -128, Windows UAC "No"). */
 export function isElevationCancelled(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /User cancell?ed|\(-128\)|canceled by the user/i.test(message);
+  return /approval was cancell?ed|User cancell?ed|\(-128\)|canceled by the user/i.test(message);
 }
 
 /**
@@ -122,10 +141,7 @@ export async function ensureServiceInstalled(): Promise<void> {
       return;
     } catch (error) {
       const cancelled = isElevationCancelled(error);
-      track('service_install_failed', {
-        platform: analyticsPlatform(),
-        reason: cancelled ? 'user_cancelled' : error instanceof Error ? error.message : String(error),
-      });
+      trackInstallFailure('setup', error);
       if (!cancelled) throw error;
     }
 
@@ -151,22 +167,20 @@ export async function ensureServiceInstalled(): Promise<void> {
  * reboot happened to bring the daemon back. The controller's install bounces and restarts it.
  * Linux daemons are owned by the package manager, so there's nothing to do there.
  *
- * Returns false when no repair applies, so the caller rethrows its original error.
+ * Returns undefined when no repair applies, so the caller rethrows its original error.
  */
-export async function repairUnreachableService(): Promise<boolean> {
-  if (!app.isPackaged || (process.platform !== 'darwin' && process.platform !== 'win32')) return false;
+export async function repairUnreachableService<T>(reconnect: () => Promise<T>): Promise<T | undefined> {
+  if (!app.isPackaged || (process.platform !== 'darwin' && process.platform !== 'win32')) return undefined;
 
   logger.warn('[installer] service is registered but unreachable; reinstalling to restart it');
-  track('service_install_started', { platform: analyticsPlatform() });
+  track('service_install_started', { platform: analyticsPlatform(), phase: 'repair' });
   try {
     await runElevatedServiceCommand('install');
-    track('service_installed', { platform: analyticsPlatform() });
-    return true;
+    const connection = await reconnect();
+    track('service_installed', { platform: analyticsPlatform(), phase: 'repair' });
+    return connection;
   } catch (error) {
-    track('service_install_failed', {
-      platform: analyticsPlatform(),
-      reason: error instanceof Error ? error.message : String(error),
-    });
+    trackInstallFailure('repair', error);
     throw error;
   }
 }
@@ -195,7 +209,7 @@ export async function ensureServiceCurrent(service: ServiceConnection): Promise<
   logger.warn(
     `[installer] service ${running.version}/protocol-${running.protocolVersion} differs from app ${expectedVersion}/protocol-${PROTOCOL_VERSION}; repairing`,
   );
-  track('service_install_started', { platform: analyticsPlatform() });
+  track('service_install_started', { platform: analyticsPlatform(), phase: 'upgrade' });
   try {
     await runElevatedServiceCommand('install');
     await waitForServiceVersion(service, expectedVersion);
@@ -203,10 +217,7 @@ export async function ensureServiceCurrent(service: ServiceConnection): Promise<
     track('service_installed', { platform: analyticsPlatform() });
   } catch (error) {
     logger.error('[installer] service upgrade failed', error);
-    track('service_install_failed', {
-      platform: analyticsPlatform(),
-      reason: error instanceof Error ? error.message : String(error),
-    });
+    trackInstallFailure('upgrade', error);
     await dialog.showMessageBox({
       type: 'error',
       title: 'Talysman service update failed',

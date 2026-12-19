@@ -33,6 +33,9 @@ export const MAX_QUEUE_EVENTS = 5000;
 export const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 
 const FLUSH_INTERVAL_MS = 15 * 60_000;
+/** Usage rows are per-day rollups the server merges with greatest(), so hourly loses nothing and
+ * cuts the steady per-install request rate 4x. Startup and quit still flush immediately. */
+const USAGE_FLUSH_INTERVAL_MS = 60 * 60_000;
 const FLUSH_BATCH_LIMIT = 100;
 const FLUSH_TIMEOUT_MS = 5000;
 const QUIT_FLUSH_TIMEOUT_MS = 2000;
@@ -457,10 +460,18 @@ async function flushUsage(service: ServiceConnection | undefined): Promise<void>
   }
 }
 
-export async function flushNow(service?: ServiceConnection): Promise<void> {
+let lastUsageFlushAt = 0;
+
+export async function flushNow(
+  service?: ServiceConnection,
+  { usage = true }: { usage?: boolean } = {},
+): Promise<void> {
   // Also here, not only on window open: a window left open across UTC midnight is a new day.
   void pingUiActiveOncePerDay();
+  // An empty queue sends nothing, so polling events every tick is free.
   await flushEvents();
+  if (!usage) return;
+  lastUsageFlushAt = Date.now();
   await flushUsage(service);
 }
 
@@ -477,7 +488,13 @@ export function initAnalytics(service: ServiceConnection): void {
   boundService = service;
   void shareAnalyticsIdentity(service);
   void flushNow(service);
-  flushTimer = setInterval(() => void flushNow(boundService), FLUSH_INTERVAL_MS);
+  flushTimer = setInterval(
+    () =>
+      void flushNow(boundService, {
+        usage: Date.now() - lastUsageFlushAt >= USAGE_FLUSH_INTERVAL_MS - FLUSH_INTERVAL_MS / 2,
+      }),
+    FLUSH_INTERVAL_MS,
+  );
 
   service.on('extensionHeartbeat', () => {
     void chain(async () => {

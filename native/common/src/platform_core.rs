@@ -19,7 +19,7 @@ use talysman_common::blocked_sites::BlockedSites;
 use tokio::sync::{broadcast, watch, Mutex};
 
 use crate::constants::{err, PROTOCOL_VERSION, SERVICE_VERSION};
-use crate::enforce::{self, EnforceShared};
+use crate::enforce::EnforceShared;
 use crate::model::{ConfirmWhenOff, DefaultAction, FocusSource, PairedKey, Policy, RuleAction, ServiceState, TransitionKind};
 use crate::pairing;
 use crate::secure_store::{KeySecret, SecureStore};
@@ -232,12 +232,25 @@ impl Core {
         self.emit("confirmChanged", json!({ "confirm": self.confirm }));
     }
 
-    fn save(&mut self) {
+    fn try_save(&mut self) -> Result<(), RpcError> {
+        self.try_save_with(PersistentState::save)
+    }
+
+    fn try_save_with(
+        &mut self,
+        save: fn(&PersistentState) -> anyhow::Result<()>,
+    ) -> Result<(), RpcError> {
         self.state.engine = Some(self.engine.state.clone());
-        if let Err(e) = self.state.save() {
-            tracing::error!("state save failed: {e}");
-        }
+        let result = save(&self.state);
         self.state.engine = None;
+        result.map_err(|e| {
+            tracing::error!("state save failed: {e}");
+            RpcError::new(err::INTERNAL, "Could not save your settings. Check disk access and retry.")
+        })
+    }
+
+    fn save(&mut self) {
+        let _ = self.try_save();
     }
 
     fn persist_state(&mut self) {
@@ -352,7 +365,9 @@ impl Core {
             self.active = active;
             self.focus_source = source;
             self.shared.set_active(active);
-            enforce::apply_network(active);
+            // Unit tests exercise the engine without modifying the host firewall.
+            #[cfg(not(test))]
+            crate::enforce::apply_network(active);
             self.record_transition(if active { TransitionKind::FocusOn } else { TransitionKind::FocusOff }, source);
             self.emit("focusChanged", json!({ "active": active, "source": source }));
             tracing::info!("enforcement {} ({:?})", if active { "on" } else { "off" }, source);
@@ -463,6 +478,70 @@ impl Core {
         Ok(())
     }
 
+    fn set_removal_resistant_mode(&mut self, enabled: bool) -> Result<(), RpcError> {
+        #[cfg(all(windows, not(test)))]
+        if !enabled {
+            // A pending cleanup already has authorization. It must remain retryable.
+            if self.state.settings.removal_resistant_mode && self.verified_key().is_none() {
+                return Err(RpcError::new(err::KEY_REQUIRED, "Insert your paired key to turn this off."));
+            }
+            let _guard = crate::harden::TRANSITION.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.state.settings.removal_resistant_mode
+                && !self.state.settings.removal_recovery_pending
+                && !crate::harden::is_hardened()
+            {
+                return Ok(());
+            }
+            let was_enabled = self.state.settings.removal_resistant_mode;
+            let was_pending = self.state.settings.removal_recovery_pending;
+            if was_enabled || !was_pending {
+                self.state.settings.removal_resistant_mode = false;
+                self.state.settings.removal_recovery_pending = true;
+                if let Err(error) = self.try_save() {
+                    // No Windows writes until the user's decision is durable.
+                    self.state.settings.removal_resistant_mode = was_enabled;
+                    self.state.settings.removal_recovery_pending = was_pending;
+                    return Err(error);
+                }
+            }
+            let result = (|| {
+                crate::harden::undo().map_err(|e| {
+                    tracing::error!("Windows cleanup failed: {e:#}");
+                    RpcError::new(err::INTERNAL, format!("Windows cleanup incomplete. {e}"))
+                })?;
+                self.state.settings.removal_recovery_pending = false;
+                self.try_save_with(PersistentState::save_after_cleanup)
+            })();
+            self.state.settings.removal_recovery_pending = result.is_err();
+            self.emit("settingsChanged", json!({ "settings": self.state.settings.clone() }));
+            return result;
+        }
+        if enabled && self.state.settings.removal_recovery_pending {
+            return Err(RpcError::new(err::INTERNAL, "Finish Windows cleanup first."));
+        }
+        if self.state.settings.removal_resistant_mode == enabled {
+            return Ok(());
+        }
+        if !enabled && self.verified_key().is_none() {
+            return Err(RpcError::new(
+                err::KEY_REQUIRED,
+                "Insert your paired key to turn Removal-Resistant Mode off.",
+            ));
+        }
+        self.state.settings.removal_resistant_mode = enabled;
+        self.persist_state();
+        #[cfg(all(windows, not(test)))]
+        if let Err(e) = crate::harden::apply() {
+            tracing::error!("removal-resistant hardening apply failed: {e}");
+        }
+        self.emit(
+            "settingsChanged",
+            json!({ "settings": self.state.settings.clone() }),
+        );
+        tracing::info!("removal-resistant mode set to {enabled}");
+        Ok(())
+    }
+
     /// Toggle the tray helper's icon. Purely cosmetic (not a security boundary) — never gated.
     fn set_tray_icon_enabled(&mut self, enabled: bool) {
         if self.state.settings.tray_icon_enabled == enabled {
@@ -520,6 +599,18 @@ impl Core {
     }
 
     /// Opt in/out of blocked-site counts. Turning it off deletes everything recorded. Never gated.
+    fn set_regex_domain_patterns_enabled(&mut self, enabled: bool) {
+        if self.state.settings.regex_domain_patterns_enabled == enabled {
+            return;
+        }
+        self.state.settings.regex_domain_patterns_enabled = enabled;
+        self.persist_state();
+        self.emit(
+            "settingsChanged",
+            json!({ "settings": self.state.settings.clone() }),
+        );
+    }
+
     fn set_blocked_site_stats_enabled(&mut self, enabled: bool) {
         if self.state.settings.blocked_site_stats_enabled == enabled {
             return;
@@ -730,13 +821,16 @@ impl Core {
             })?;
 
         let secret = if drive.serial.is_none() {
-            let secret = pairing::generate_secret();
-            usb::write_key_file(&drive.mount_point, &secret).map_err(|e| {
-                RpcError::new(
-                    err::INTERNAL,
-                    format!("Drive has no stable identifier and the fallback key file could not be written: {e}"),
-                )
-            })?;
+            // Reuse a key file another device already wrote so one drive can unlock several devices.
+            let (secret, needs_write) = pairing::drive_secret(usb::read_key_file(&drive.mount_point));
+            if needs_write {
+                usb::write_key_file(&drive.mount_point, &secret).map_err(|e| {
+                    RpcError::new(
+                        err::INTERNAL,
+                        format!("Drive has no stable identifier and the fallback key file could not be written: {e}"),
+                    )
+                })?;
+            }
             Some(pairing::hash_secret(&secret))
         } else {
             None
@@ -796,30 +890,26 @@ impl Core {
     }
 
     /// Re-arm enforcement at boot for whatever the engine says is active now (replaying schedule
-    /// events missed while the service was down).
+    /// events missed while the service was down). Latched focus survives a reboot or a killed
+    /// service whether or not a key is paired: restarting must never be a way out of a session.
     pub fn rearm_on_boot(&mut self) {
-        if !self.has_paired_keys() {
-            let mut cleared = false;
-            for profile in &mut self.engine.state.profiles {
-                if profile.latch.is_on() {
-                    profile.latch = talysman_engine::model::Latch::Off;
-                    cleared = true;
-                }
-            }
-            if cleared {
-                tracing::warn!("clearing persisted profile latches because no key is paired");
-            }
-        }
         let ctx = self.ctx();
         let tick = self.engine.tick(&ctx);
         self.handle_tick(&tick);
-        // Enforcement starts from a clean slate on boot; make sure it holds the engine's view.
+        // Core starts inactive. handle_tick already activates the shared state and applies
+        // the firewall on an active boot. Repeating that work delays the IPC listener.
         self.shared.set_policy(self.network_policy.clone());
         if self.active {
-            self.shared.set_active(true);
-            enforce::apply_network(true);
             tracing::info!("re-armed enforcement on boot");
+        } else {
+            // Core started inactive, so handle_tick saw no on->off edge and never tore anything
+            // down. If focus ended while the service was dead (a schedule window closed, an
+            // override expired), the Windows Firewall rules from the last session are still
+            // installed. The Linux/macOS rule managers already clear on their first pass.
+            #[cfg(all(windows, not(test)))]
+            crate::enforce::apply_network(false);
         }
+        #[cfg(not(test))]
         self.save();
         self.recompute_presence();
     }
@@ -884,12 +974,31 @@ impl Core {
                 self.set_browser_handshake(enabled)?;
                 Ok(ok())
             }
+            "getRemovalResistantMode" => {
+                Ok(json!({ "enabled": self.state.settings.removal_resistant_mode }))
+            }
+            "setRemovalResistantMode" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
+                self.set_removal_resistant_mode(enabled)?;
+                Ok(ok())
+            }
             "setTrayIconEnabled" => {
                 let enabled = params
                     .get("enabled")
                     .and_then(|v| v.as_bool())
                     .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
                 self.set_tray_icon_enabled(enabled);
+                Ok(ok())
+            }
+            "setRegexDomainPatternsEnabled" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| RpcError::new(err::BAD_REQUEST, "Missing field: enabled"))?;
+                self.set_regex_domain_patterns_enabled(enabled);
                 Ok(ok())
             }
             "setStreakBadgeEnabled" => {
@@ -1217,6 +1326,33 @@ mod dispatch_tests {
 
     fn apply(core: &mut Core, command: Value) -> Result<Value, RpcError> {
         core.dispatch("applyCommand", &json!({ "command": command }))
+    }
+
+    #[test]
+    fn boot_restores_a_paired_active_policy_before_any_desktop_request() {
+        let (prior, _rx) = core_with(blocks(&["example.org"]), true);
+        let mut state = prior.state;
+        state.engine = Some(prior.engine.state);
+        let shared = Arc::new(EnforceShared::new(Policy::default(), false));
+        let mut restarted = Core::new(state, SecureStore::default(), shared.clone());
+        restarted.rearm_on_boot();
+        assert!(shared.is_active());
+        assert!(restarted.focus_active());
+        assert_eq!(restarted.snapshot().policy.blocked_domains, vec!["example.org"]);
+    }
+
+    /// Killing the service or rebooting must not end a session, even with no key paired.
+    #[test]
+    fn boot_keeps_a_latched_session_without_a_paired_key() {
+        let (prior, _rx) = core_with(blocks(&["example.org"]), true);
+        let mut state = prior.state;
+        state.paired_keys.clear();
+        state.engine = Some(prior.engine.state);
+        let shared = Arc::new(EnforceShared::new(Policy::default(), false));
+        let mut restarted = Core::new(state, SecureStore::default(), shared.clone());
+        restarted.rearm_on_boot();
+        assert!(shared.is_active());
+        assert!(restarted.focus_active());
     }
 
     #[test]

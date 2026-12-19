@@ -62,6 +62,40 @@ if (-not (Test-Path -LiteralPath $appPath -PathType Leaf)) {
   throw "Installed desktop executable is missing: $appPath"
 }
 
+function Assert-ServiceResponds {
+  $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', 'talysman', [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
+  try {
+    $pipe.Connect(15000)
+    $reader = [System.IO.StreamReader]::new($pipe)
+    $writer = [System.IO.StreamWriter]::new($pipe, [System.Text.UTF8Encoding]::new($false))
+    $writer.WriteLine('{"kind":"request","id":1,"method":"ping","params":{}}')
+    $writer.Flush()
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ([DateTime]::UtcNow -lt $deadline) {
+      $line = $reader.ReadLineAsync()
+      if (-not $line.Wait(5000) -or $null -eq $line.Result) { break }
+      $reply = $line.Result | ConvertFrom-Json
+      if ($reply.kind -eq 'response' -and $reply.id -eq 1 -and $reply.ok -and $reply.result.version) { return }
+    }
+    throw 'TalysmanSvc failed to answer ping.'
+  } finally {
+    $pipe.Dispose()
+  }
+}
+
+Write-Host 'Checking that ending the desktop app leaves the same service responsive...'
+Assert-ServiceResponds
+$desktop = Start-Process -FilePath $appPath -PassThru
+Wait-ForCondition -FailureMessage 'The desktop app never showed its window.' -Condition {
+  $desktop.Refresh()
+  $desktop.MainWindowHandle -ne 0
+}
+$serviceBefore = Get-Process -Name 'talysman-svc'
+Stop-Process -InputObject $desktop -Force
+if (-not $desktop.WaitForExit(5000)) { throw 'Desktop app did not exit.' }
+Assert-ServiceResponds
+if ($serviceBefore.HasExited) { throw 'Ending the desktop app also ended the service.' }
+
 Write-Host 'Launching the tray app so uninstall exercises app and service shutdown together...'
 Start-Process -FilePath $appPath
 Wait-ForCondition -FailureMessage 'Talysman.exe did not start.' -Condition {

@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::activation;
 use crate::model::{BlockMode, EngineState, ItemRef, Profile};
 use crate::policy::{AppRef, Policy, RuleAction, SiteRule};
-use crate::policy_match::{app_matches, host_matches, is_host_blocked, is_site_network_host, same_app};
+use crate::policy_match::{
+    app_matches, host_matches, is_host_blocked, is_plain_domain, is_site_network_host, pattern_key,
+    pattern_witness, premade_blocks_host, same_app,
+};
 use crate::premade_lists;
 use crate::site_catalog::{self, CatalogSite};
 use crate::time::LocalNow;
@@ -90,14 +93,23 @@ pub enum Target {
     App(AppRef),
 }
 
+/// A domain item's own spelling: the bare domain for a plain entry, the pattern for a glob/regex.
 fn base_domain(pattern: &str) -> String {
-    pattern.trim().trim_start_matches("*.").trim_end_matches('.').to_ascii_lowercase()
+    if is_plain_domain(pattern) {
+        crate::policy_match::domain_base(pattern)
+    } else {
+        pattern.trim().to_string()
+    }
 }
 
-/// Do two domain patterns overlap (either covers the other's base)?
+/// Do two domain patterns overlap? Plain entries overlap when either covers the other's domain;
+/// a glob is sampled by its filled-in witness. Two regexes overlap only when they're the same.
 fn patterns_overlap(a: &str, b: &str) -> bool {
-    let (a, b) = (base_domain(a), base_domain(b));
-    !a.is_empty() && !b.is_empty() && (host_matches(&a, &b) || host_matches(&b, &a))
+    if pattern_key(a) == pattern_key(b) {
+        return true;
+    }
+    let covers = |pattern: &str, other: &str| pattern_witness(other).is_some_and(|w| !w.is_empty() && host_matches(&w, pattern));
+    covers(a, b) || covers(b, a)
 }
 
 fn app_site(app: &AppRef) -> Option<&'static CatalogSite> {
@@ -380,11 +392,37 @@ pub fn flatten_network(layers: &[Layer]) -> Policy {
         .or_else(|| policies.iter().find(|p| p.judge.is_some()))
         .and_then(|p| p.judge.clone());
 
+    // A broad parent (e.g. co.uk) can cover unrelated lists. Only share it
+    // when all profiles with lists agree, or when the domain itself is listed
+    // and no other profile's list still blocks it.
+    for policy in &policies {
+        if policy.enabled_premade_lists.is_empty() {
+            continue;
+        }
+        for domain in &policy.premade_exceptions {
+            let shared = policies.iter().all(|p| {
+                p.enabled_premade_lists.is_empty()
+                    || p.premade_exceptions.iter().any(|d| host_matches(domain, d))
+            });
+            let listed = premade_lists::is_blocked_by_premade(&policy.enabled_premade_lists, domain);
+            if (shared || (listed && !premade_blocks(layers, domain)))
+                && !flat.premade_exceptions.contains(domain)
+            {
+                flat.premade_exceptions.push(domain.clone());
+            }
+        }
+    }
+
     let blocked_anywhere = |host: &str| policies.iter().any(|p| is_host_blocked(p, host));
     for policy in &policies {
         for pattern in &policy.allowed_domains {
-            let base = base_domain(pattern);
-            if !base.is_empty() && !blocked_anywhere(&base) && !flat.allowed_domains.contains(pattern) {
+            // A regex can't be sampled; it only carries over when there is no other layer to
+            // over-exempt.
+            let exempt = match pattern_witness(pattern) {
+                Some(witness) => !blocked_anywhere(&witness),
+                None => policies.len() == 1,
+            };
+            if exempt && !flat.allowed_domains.contains(pattern) {
                 flat.allowed_domains.push(pattern.clone());
             }
         }
@@ -422,7 +460,7 @@ pub fn dns_sinkhole_domains(layers: &[Layer]) -> std::collections::BTreeSet<Stri
 
 /// Is `host` blocked by any premade list any layer enables (ignores allow lists)?
 pub fn premade_blocks(layers: &[Layer], host: &str) -> bool {
-    layers.iter().any(|l| premade_lists::is_blocked_by_premade(&l.policy.enabled_premade_lists, host))
+    layers.iter().any(|l| premade_blocks_host(&l.policy, host))
 }
 
 #[cfg(test)]
@@ -549,6 +587,19 @@ mod tests {
         let mut p = policy(&["reddit.com"], &["docs.rs"], RuleAction::Block);
         p.sites.insert("youtube".into(), SiteRule::default());
         assert_eq!(flatten_network(&[layer("a", p.clone())]), p);
+    }
+
+    #[test]
+    fn premade_exceptions_are_local_to_their_profile() {
+        let mut shopping = Policy::default();
+        shopping.enabled_premade_lists.push(crate::policy::PremadeListId::Shopping);
+        let mut except = shopping.clone();
+        except.premade_exceptions.push("amazon.com".into());
+        let mut layers = vec![layer("a", except), layer("b", Policy::default())];
+        assert!(!is_host_blocked(&flatten_network(&layers), "amazon.com"));
+        layers.push(layer("c", shopping));
+        assert!(premade_blocks(&layers, "amazon.com"));
+        assert!(is_host_blocked(&flatten_network(&layers), "amazon.com"));
     }
 
     #[test]

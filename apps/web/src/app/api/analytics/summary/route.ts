@@ -1,5 +1,6 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
+import { unstable_cache } from "next/cache";
 import { config } from "@/lib/config";
 import { queryBlogPostsFromDb, toBlogPostMetrics } from "@/server/analytics/queries/blog-posts";
 import { queryChannelsFromDb } from "@/server/analytics/queries/channels";
@@ -48,6 +49,22 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
+  return NextResponse.json(await cachedSummary(), {
+    headers: { "Cache-Control": "private, no-store" },
+  });
+}
+
+/**
+ * The twelve rollup queries plus shaping are this route's whole cost, and the numbers are
+ * the same for every caller (one shared widget token). Vercel's Data Cache shares the result
+ * across instances, so the widget, the app screen and a refresh tap within five minutes cost
+ * one computation; `generatedAt` says how old it is.
+ */
+const cachedSummary = unstable_cache(buildSummary, ["analytics-summary-v1"], {
+  revalidate: 300,
+});
+
+async function buildSummary() {
   // Always the raw *FromDb queries — never the branching queryX() used by /insights, which
   // for target="prod" would call back into this very route.
   const target = "prod" as const;
@@ -166,5 +183,5 @@ export async function GET(request: NextRequest) {
     pmf: section(pmf, (row) => row),
   };
 
-  return NextResponse.json(body, { headers: { "Cache-Control": "private, no-store" } });
+  return body;
 }

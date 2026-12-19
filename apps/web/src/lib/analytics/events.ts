@@ -117,7 +117,8 @@ export const ANALYTICS_EVENT_PROPS = {
   }),
   service_install_failed: z.object({
     platform: analyticsPlatform,
-    reason: z.string().max(256),
+    // Older Windows clients send the entire PowerShell error (264+ characters).
+    reason: z.string().max(2000),
   }),
   usb_pair_failed: z.object({ reason: z.string().max(256) }),
   bootstrap_failed: z.object({
@@ -241,7 +242,12 @@ export const USER_FACING_ERROR_EVENTS = new Set<AnalyticsEventName>([
  * milestone, but it's recorded from a server-side redirect route (no client component fires
  * it), so `source` is "server" even though it belongs in the same funnels as the other
  * marketing events.
+ *
+ * `page_viewed` is the exception among web events: posthog-js already captures `$pageview` in
+ * the browser (providers.tsx), so a server-side copy duplicated it at the cost of an awaited
+ * PostHog flush on every page view — the hottest analytics path.
  */
 export function isPosthogFanoutEvent(source: AnalyticsSource, event: AnalyticsEventName): boolean {
+  if (event === "page_viewed") return false;
   return source === "web" || event === "download_clicked";
 }

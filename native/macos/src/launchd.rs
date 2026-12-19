@@ -17,6 +17,7 @@ const BOOTSTRAP_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// The LaunchDaemon plist. RunAtLoad + KeepAlive make launchd both start the daemon on boot and
 /// restart it if it dies — the launchd counterpart of the systemd unit's Restart=always.
+/// ThrottleInterval drops launchd's default 10s respawn delay, so a killed daemon is back in ~1s.
 pub fn plist_text(svc_exe: &str) -> String {
     let exe = xml_escape(svc_exe);
     let log = xml_escape(
@@ -39,6 +40,8 @@ pub fn plist_text(svc_exe: &str) -> String {
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ThrottleInterval</key>
+    <integer>1</integer>
     <key>StandardOutPath</key>
     <string>{log}</string>
     <key>StandardErrorPath</key>
@@ -114,6 +117,7 @@ mod tests {
         assert!(text.contains("<string>/usr/local/libexec/talysman/talysman-svc</string>"));
         assert!(text.contains("<key>RunAtLoad</key>\n    <true/>"));
         assert!(text.contains("<key>KeepAlive</key>\n    <true/>"));
+        assert!(text.contains("<key>ThrottleInterval</key>\n    <integer>1</integer>"));
         // Must parse as a real plist.
         let parsed: plist::Value = plist::from_bytes(text.as_bytes()).unwrap();
         let dict = parsed.as_dictionary().unwrap();

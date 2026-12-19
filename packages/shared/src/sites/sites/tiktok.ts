@@ -5,6 +5,7 @@ export default defineSite({
   label: 'TikTok',
   hosts: ['tiktok.com'],
   appHosts: ['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'],
+  nonAppHostFeature: 'essentials',
   networkDomains: ['tiktokcdn.com', 'tiktokcdn-us.com', 'tiktokv.com', 'tiktokv.us', 'ttwstatic.com', 'byteoversea.com', 'ibytedtos.com', 'ibyteimg.com'],
   features: [
     { id: 'content', label: 'Videos you open directly', default: 'allow' },
@@ -20,6 +21,7 @@ export default defineSite({
     { feature: 'content', host: 'vm.tiktok.com', path: '^/([a-z0-9]+)$' },
     { feature: 'content', host: 'vt.tiktok.com', path: '^/([a-z0-9]+)$' },
     { feature: 'content', path: '^/@[^/]+/(?:video|photo)/([0-9]+)$', judge: { contentSelector: '[id^="main-content"], main' } },
+    { feature: 'content', path: '^/player/v1/([0-9]+)$' },
     { feature: 'content', path: '^/(?:t|embed(?:/v2)?)/([a-z0-9]+)$' },
     { feature: 'search', path: '^/search(?:/(?:user|video|live|photo))?$', query: { q: '^[^&#]+$' } },
     { feature: 'messages', path: '^/messages$' },
@@ -32,11 +34,11 @@ export default defineSite({
     // TikTok tags its markup with `data-e2e` attributes; every page's content sits in a
     // `#main-content-<page>` column beside the side nav.
     { feature: 'feed', selector: '[id^="main-content"], main', on: ['feed'] },
-    { feature: 'recommendations', selector: '[data-e2e*="suggest"], [data-e2e*="recommend"], [data-e2e*="related"]' },
+    { feature: 'recommendations', selector: '[data-e2e*="suggest"], [data-e2e*="recommend"], [data-e2e*="related"]', on: ['feed', 'content', 'search', 'messages', 'compose', 'profiles'] },
     { feature: 'content', selector: '[id^="main-content"], main', on: ['content'] },
     { feature: 'search', selector: '[id^="main-content"], main', on: ['search'] },
     { feature: 'messages', selector: '[id^="main-content"], main', on: ['messages'] },
-    { feature: 'compose', selector: '[data-e2e="upload-icon"]' },
+    { feature: 'compose', selector: '[data-e2e="upload-icon"]', on: ['feed', 'content', 'search', 'messages', 'compose', 'profiles'] },
     { feature: 'compose', selector: '[id^="main-content"], main', on: ['compose'] },
     { feature: 'profiles', selector: '[id^="main-content"], main', on: ['profiles'] },
   ],
@@ -48,6 +50,7 @@ export default defineSite({
     ['https://www.tiktok.com/tag/rust', 'feed'],
     ['https://www.tiktok.com/@ada/video/7234567890123456789', 'content'],
     ['https://www.tiktok.com/@ada/photo/7234567890123456789', 'content'],
+    ['https://www.tiktok.com/player/v1/6718335390845095173?description=1', 'content'],
     ['https://www.tiktok.com/t/ZTabc123/', 'content'],
     ['https://vm.tiktok.com/ZMabc123/', 'content'],
     ['https://vm.tiktok.com/', 'feed'],
@@ -60,7 +63,9 @@ export default defineSite({
     ['https://www.tiktok.com/setting', 'essentials'],
     ['https://www.tiktok.com/@ada', 'profiles'],
     ['https://www.tiktok.com/@ada/live', 'feed'],
-    ['https://ads.tiktok.com/', 'feed'],
+    ['https://developers.tiktok.com/', 'essentials'],
+    ['https://developers.tiktok.com/docs/en/embed-player', 'essentials'],
+    ['https://ads.tiktok.com/', 'essentials'],
   ],
   captureSeeds: [
     'https://www.tiktok.com/',

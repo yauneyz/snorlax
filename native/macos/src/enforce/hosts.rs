@@ -120,11 +120,13 @@ fn sinkhole_block(policy: &Policy) -> String {
     // thousands of domains to IPs on a timer would be prohibitively expensive; see
     // `talysman_common::premade_lists`). Add the common `www.` form because hosts entries match
     // exact names; `allowedDomains` still carves out exceptions.
+    let excepted = talysman_common::policy_match::premade_exception_matcher(policy);
     for domain in talysman_common::premade_lists::expand_enabled(&policy.enabled_premade_lists) {
         if policy
             .allowed_domains
             .iter()
             .any(|p| crate::policy_match::host_matches(&domain, p))
+            || excepted(&domain)
             || talysman_common::policy_match::is_site_network_host(policy, &domain)
         {
             continue;
@@ -133,7 +135,7 @@ fn sinkhole_block(policy: &Policy) -> String {
             names.push(domain.clone());
         }
         let www = format!("www.{domain}");
-        if seen.insert(www.clone()) {
+        if !excepted(&www) && seen.insert(www.clone()) {
             names.push(www);
         }
     }
@@ -169,7 +171,8 @@ fn sinkhole_names(domains: &[String]) -> Vec<String> {
             out.push(name);
         }
     };
-    for domain in domains {
+    // Glob/regex entries name no concrete host; the browser extension enforces them.
+    for domain in domains.iter().filter(|d| talysman_common::policy_match::is_plain_domain(d)) {
         let base = domain
             .trim()
             .trim_start_matches("*.")

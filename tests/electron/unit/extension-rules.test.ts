@@ -160,6 +160,24 @@ describe('buildRules — Smart filtering shapes', () => {
     expect(rules[0].condition).toEqual({ requestDomains: ['reddit.com'] });
   });
 
+  it('exempts navigations and resources only from premade rules', () => {
+    const state = {
+      active: true,
+      blockedDomains: ['shop.amazon.com'],
+      allowedDomains: [],
+      enabledPremadeLists: ['shopping'],
+      premadeExceptions: ['amazon.com'],
+    };
+    const rules = buildRules({ ...state, defaultAction: 'judge' });
+    expect(rules.map((rule) => rule.priority)).toEqual([
+      BLOCK_PRIORITY, BLOCK_PRIORITY, ALLOW_PRIORITY, ALLOW_PRIORITY,
+    ]);
+    expect(rules[2].condition).toEqual({ requestDomains: ['amazon.com'] });
+    expect(rules[3].condition).toEqual({ requestDomains: ['amazon.com'], resourceTypes: ['main_frame'] });
+    expect(buildRules({ ...state, defaultAction: 'block' }).some((r) => r.action.type === 'allow')).toBe(false);
+    expect(buildRules({ ...state, defaultAction: 'allow', enabledPremadeLists: [] })).toHaveLength(2);
+  });
+
   it('allows explicit domains through enabled premade lists under an allow default', () => {
     const rules = buildRules({
       active: true,
@@ -230,3 +248,57 @@ describe('hostnameMatchesAny', () => {
 
 // The navigation backstop re-checks this policy for requests DNR never sees — a site's own service
 // worker answering a top-level navigation out of Cache Storage, or a bfcache restore.
+
+describe('wildcard and regex entries', () => {
+  it('match like the engine: any run of characters, subdomains included, regex case-insensitive', async () => {
+    const { hostMatchesEntry } = await import('../../../apps/extension/src/domain-pattern.js');
+    expect(hostMatchesEntry('reddit.co.uk', 'reddit.*')).toBe(true);
+    expect(hostMatchesEntry('old.reddit.com', 'reddit.*')).toBe(true);
+    expect(hostMatchesEntry('notreddit.com', 'reddit.*')).toBe(false);
+    expect(hostMatchesEntry('www.sportsbet.com', '*bet*.com')).toBe(true);
+    expect(hostMatchesEntry('news.foo.com', '*.news.*.com')).toBe(true);
+    expect(hostMatchesEntry('www.reddit.com', '/^reddit\\.com$/')).toBe(true);
+    expect(hostMatchesEntry('reddit.com.evil.net', '/^reddit\\.com$/')).toBe(false);
+    expect(hostMatchesEntry('CASINO.example', '/casino/')).toBe(true);
+    expect(hostMatchesEntry('anything.com', '/(/')).toBe(false);
+  });
+
+  it('turn globs into host-confined regexFilter rules and leave regexes to navigation checks', () => {
+    const rules = buildRules({
+      active: true,
+      blockedDomains: ['reddit.com', '*bet*.com', '/casino/'],
+      allowedDomains: [],
+      defaultAction: 'allow',
+    });
+    const domainRules = rules.filter((r) => r.condition.requestDomains);
+    expect(domainRules.every((r) => r.condition.requestDomains.join() === 'reddit.com')).toBe(true);
+    const globRules = rules.filter((r) => r.condition.regexFilter);
+    expect(globRules).toHaveLength(2);
+    expect(globRules.every((r) => r.priority === BLOCK_PRIORITY)).toBe(true);
+    const re = new RegExp(globRules[0].condition.regexFilter);
+    expect(re.test('https://www.sportsbet.com/')).toBe(true);
+    expect(re.test('https://betfair.com:8443/x')).toBe(true);
+    expect(re.test('https://example.com/?q=bet.com/')).toBe(false);
+    expect(re.test('https://example.com/bet.com')).toBe(false);
+    expect(re.test('https://user@x.betting.com')).toBe(true);
+    expect(rules.some((r) => JSON.stringify(r.condition).includes('casino'))).toBe(false);
+  });
+
+  it('let allowed globs through a default block', () => {
+    const rules = buildRules({ active: true, blockedDomains: [], allowedDomains: ['*.ac.*', 'docs.rs'], defaultAction: 'block' });
+    const allowGlob = rules.filter((r) => r.action.type === 'allow' && r.condition.regexFilter);
+    expect(allowGlob).toHaveLength(2);
+    expect(allowGlob[0].priority).toBe(ALLOW_PRIORITY);
+    expect(new RegExp(allowGlob[0].condition.regexFilter).test('https://www.cs.ox.ac.uk/')).toBe(true);
+    expect(normalizeDomains(['*.ac.*', '*.edu', 'docs.rs', '/x/'])).toEqual(['edu', 'docs.rs']);
+    expect(hostnameMatchesAny('ox.ac.uk', ['*.ac.*'])).toBe(true);
+  });
+
+  it('decide() blocks top-level navigations matched by a glob or a regex', async () => {
+    const { decide } = await import('../../../apps/extension/src/site-engine.js');
+    const state = { active: true, blockedDomains: ['reddit.*', '/casino/'], allowedDomains: [], defaultAction: 'allow', sites: {}, judge: null };
+    expect(decide(state, 'https://reddit.de/r/x').action).toBe('block');
+    expect(decide(state, 'https://onlinecasino.org/').action).toBe('block');
+    expect(decide(state, 'https://example.com/casino').action).toBe('allow');
+  });
+});

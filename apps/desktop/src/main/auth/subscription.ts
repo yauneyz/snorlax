@@ -35,7 +35,17 @@ import { getAccessToken } from './supabase.js';
 const DEFAULT_DEV_PLAN: SubscriptionPlan = 'pro';
 const DEV_ENTITLEMENT_FILE = 'dev-entitlement.json';
 const ENTITLEMENT_CACHE_FILE = 'entitlement-cache.json';
-const MEMORY_CACHE_MS = 60_000;
+/**
+ * Entitlement changes rarely, and every path that grants or removes access invalidates this
+ * explicitly: sign-in/out, the billing-success deep link, comp redemption, cancel/resume, the
+ * "check again" button, and the post-checkout upgrade watch below. So a day is safe, and it keeps
+ * a long-running app at about one /api/desktop/entitlement call per day.
+ */
+const MEMORY_CACHE_MS = 24 * 60 * 60_000;
+/** After a checkout opens, poll briefly so access lands without waiting for the cache, even when
+ * the Stripe webhook trails the success deep link or the deep link never fires. */
+const UPGRADE_WATCH_INTERVAL_MS = 10_000;
+const UPGRADE_WATCH_DURATION_MS = 15 * 60_000;
 
 const SIGNED_OUT: Entitlement = entitlementForPlan('free', 'server');
 
@@ -175,6 +185,39 @@ export function setLocalEntitlementEnabled(enabled: boolean): void {
 
 export function invalidateEntitlementCache(): void {
   cachedEntitlement = undefined;
+}
+
+let upgradeWatch: { timer: ReturnType<typeof setInterval>; until: number } | undefined;
+
+/**
+ * Re-check entitlement every few seconds for a while, calling `onUpgraded` once the account
+ * shows Pro. Started when a checkout opens and again on the billing-success deep link; a second
+ * call while one is running just extends it.
+ */
+export function watchForUpgrade(onUpgraded: () => Promise<void> | void): void {
+  const until = Date.now() + UPGRADE_WATCH_DURATION_MS;
+  if (upgradeWatch) {
+    upgradeWatch.until = until;
+    return;
+  }
+  let checking = false;
+  const tick = async () => {
+    if (checking || !upgradeWatch) return;
+    checking = true;
+    try {
+      invalidateEntitlementCache();
+      const entitlement = await getEntitlement().catch(() => undefined);
+      const upgraded = entitlement?.plan === 'pro';
+      if (upgraded || Date.now() > upgradeWatch.until) {
+        clearInterval(upgradeWatch.timer);
+        upgradeWatch = undefined;
+        if (upgraded) await onUpgraded();
+      }
+    } finally {
+      checking = false;
+    }
+  };
+  upgradeWatch = { until, timer: setInterval(() => void tick(), UPGRADE_WATCH_INTERVAL_MS) };
 }
 
 async function loadEntitlement(): Promise<Entitlement> {

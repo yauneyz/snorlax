@@ -50,24 +50,15 @@ pub fn is_app_blocked(policy: &Policy, image_name: &str, bundle_id: Option<&str>
 
 /// The blocklist entry a running process matches, if any.
 pub fn blocked_app<'a>(policy: &'a Policy, image_name: &str, bundle_id: Option<&str>) -> Option<&'a crate::model::AppRef> {
-    let name = image_name.to_ascii_lowercase();
     let bundle = bundle_id.map(|b| b.to_ascii_lowercase());
     policy.apps.iter().find(|a| {
         if let (Some(pat), Some(b)) = (a.mac_bundle_id.as_deref(), bundle.as_deref()) {
-            let pat = pat.to_ascii_lowercase();
-            if b == pat || b.starts_with(&format!("{pat}.")) {
+            let pat = pat.trim().to_ascii_lowercase();
+            if !pat.is_empty() && (b == pat || b.starts_with(&format!("{pat}."))) {
                 return true;
             }
         }
-        a.linux_process_name
-            .as_deref()
-            .map(|n| n.eq_ignore_ascii_case(&name))
-            .or_else(|| {
-                a.windows_image_name
-                    .as_deref()
-                    .map(|n| n.trim_end_matches(".exe").eq_ignore_ascii_case(&name))
-            })
-            .unwrap_or(false)
+        talysman_common::policy_match::unix_name_matches(a, image_name)
     })
 }
 

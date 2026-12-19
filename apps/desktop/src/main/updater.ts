@@ -116,6 +116,9 @@ export function initUpdater(): () => void {
       try {
         logger.info('[updater] checking for updates');
         const result = await autoUpdater.checkForUpdates();
+        // electron-updater emits 'error' (logged below), then rejects the separate download
+        // promise. Handle it before any dialog can delay us, keeping the download in the background.
+        void result?.downloadPromise?.catch(() => undefined);
         await maybeOfferInstall();
 
         if (!result) {

@@ -7,7 +7,7 @@
  *   2. `sites` — per-site feature rules from the site catalog (`./sites`), e.g. Reddit posts
  *      allowed while its feeds are blocked. Features may also be `judge`d.
  *   3. `allowedDomains` — hard allow, never judged.
- *   4. `enabledPremadeLists` — built-in category blocklists.
+ *   4. `enabledPremadeLists` — built-in category blocklists, skipping `premadeExceptions`.
  *   5. `defaultAction` — everything else: allowed, blocked, or judged.
  * `judge` hands the page to the AI judge, which weighs it against `judge.tasks` and `judge.avoid`
  * and falls back to `judge.fallback` when it can't answer. Classic blacklist/whitelist/block-all/
