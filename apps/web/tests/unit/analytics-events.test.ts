@@ -5,6 +5,7 @@ import {
   analyticsEventName,
   isPosthogFanoutEvent,
   parseEventProps,
+  USER_FACING_ERROR_EVENTS,
 } from "@/lib/analytics/events";
 
 describe("the event allowlist", () => {
@@ -96,5 +97,34 @@ describe("isPosthogFanoutEvent", () => {
     // The download redirect route (api/desktop/download/route.ts) has no client component to
     // fire it from, so it's recorded server-side — but it's still a marketing/web milestone.
     expect(isPosthogFanoutEvent("server", "download_clicked")).toBe(true);
+  });
+});
+
+describe("release lifecycle events", () => {
+  it("accepts the update lifecycle and rejects a malformed prompt answer", () => {
+    expect(parseEventProps("app_updated", { from_version: "unknown", to_version: "0.16.0" }).ok).toBe(true);
+    expect(
+      parseEventProps("update_prompt_answered", { from_version: "0.15.0", to_version: "0.16.0", choice: "later" }).ok,
+    ).toBe(true);
+    expect(
+      parseEventProps("update_prompt_answered", { from_version: "0.15.0", to_version: "0.16.0", choice: "nah" }).ok,
+    ).toBe(false);
+  });
+
+  it("treats update_failed as a user-facing error and keeps retry detail", () => {
+    expect(USER_FACING_ERROR_EVENTS.has("update_failed")).toBe(true);
+    const props = {
+      phase: "verify",
+      from_version: "0.12.0",
+      to_version: "0.13.0",
+      message: "Command failed: Get-AuthenticodeSignature",
+      attempt: 1,
+      will_retry: true,
+    };
+    expect(parseEventProps("update_failed", props)).toEqual({ ok: true, props });
+  });
+
+  it("accepts a context on main_process_error", () => {
+    expect(parseEventProps("main_process_error", { message: "boom", context: "updater" }).ok).toBe(true);
   });
 });

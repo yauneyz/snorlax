@@ -21,6 +21,7 @@ import type {
   AnalyticsIgnoredPersonRow,
   AnalyticsIgnoredUserRow,
   AnalyticsInstallHealthRow,
+  AnalyticsReleaseHealthRow,
   AnalyticsPersonRow,
   AnalyticsRetentionCohortRow,
   AnalyticsRevenueSummaryRow,
@@ -341,6 +342,14 @@ export type Database = {
       };
       analytics_dev_install_health: {
         Row: AnalyticsInstallHealthRow;
+        Relationships: [];
+      };
+      analytics_release_health: {
+        Row: AnalyticsReleaseHealthRow;
+        Relationships: [];
+      };
+      analytics_dev_release_health: {
+        Row: AnalyticsReleaseHealthRow;
         Relationships: [];
       };
       analytics_revenue_summary: {

@@ -110,6 +110,25 @@ export interface InstallHealthMetrics {
   failures: PlatformFailureMetrics[];
 }
 
+/** One desktop release, newest first (migration 0025). */
+export interface ReleaseHealthMetrics {
+  version: string;
+  firstSeen: string | null;
+  devices: number;
+  freshInstalls: number;
+  updatedDevices: number;
+  downloadedDevices: number;
+  promptsAccepted: number;
+  promptsDeferred: number;
+  deferringDevices: number;
+  updateFailedDevices: number;
+  uninstalls: number;
+  uninstalledWithin7dOfUpdate: number;
+  errorEvents: number;
+  errorDevices: number;
+  disconnectedDevices: number;
+}
+
 export interface ChannelMetrics {
   channel: string;
   medium: string;

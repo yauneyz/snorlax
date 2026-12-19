@@ -41,7 +41,13 @@ export const ANALYTICS_EVENT_NAMES = [
   "main_process_error",
   "renderer_error",
   "service_disconnected",
+  "service_reconnected",
   "ipc_handler_error",
+  // Release lifecycle: whether people take each update, and what it does to them.
+  "app_updated",
+  "update_downloaded",
+  "update_prompt_answered",
+  "update_failed",
 
   // --- Billing (all server-side; checkout_started fires from the checkout
   // routes, everything else from the Stripe webhook) ------------------------
@@ -133,15 +139,40 @@ export const ANALYTICS_EVENT_PROPS = {
     message: z.string().max(2000),
     stack: z.string().max(4000).optional(),
     fatal: z.boolean().optional(),
+    /** Where it happened (`updater`, `service`, `uncaughtException`, ...). Absent before 0.16. */
+    context: z.string().max(200).optional(),
   }),
   renderer_error: z.object({
     message: z.string().max(2000),
     stack: z.string().max(4000).optional(),
   }),
   service_disconnected: z.object({ message: z.string().max(2000) }),
+  service_reconnected: z.object({ downtime_ms: z.number().int().min(0) }),
   ipc_handler_error: z.object({
     channel: z.string().max(128),
     message: z.string().max(2000),
+    stack: z.string().max(4000).optional(),
+  }),
+  app_updated: z.object({
+    /** 'unknown' for installs that predate version tracking. */
+    from_version: z.string().max(64),
+    to_version: z.string().max(64),
+  }),
+  update_downloaded: z.object({
+    from_version: z.string().max(64),
+    to_version: z.string().max(64),
+  }),
+  update_prompt_answered: z.object({
+    from_version: z.string().max(64),
+    to_version: z.string().max(64),
+    choice: z.enum(["install", "later"]),
+  }),
+  update_failed: z.object({
+    phase: z.enum(["check", "download", "verify", "install"]),
+    from_version: z.string().max(64),
+    to_version: z.string().max(64).optional(),
+    message: z.string().max(2000),
+    stack: z.string().max(4000).optional(),
   }),
   onboarding_step_viewed: z.object({ step: z.number().int().min(0).max(64) }),
   focus_session_completed: z.object({
@@ -231,6 +262,7 @@ export const USER_FACING_ERROR_EVENTS = new Set<AnalyticsEventName>([
   "renderer_error",
   "service_disconnected",
   "ipc_handler_error",
+  "update_failed",
 ]);
 
 /**

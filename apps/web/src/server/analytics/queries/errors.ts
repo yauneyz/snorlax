@@ -47,10 +47,26 @@ function toReport(
     deviceId: row.device_id,
     occurredAt: row.occurred_at,
     receivedAt: row.received_at,
-    message: typeof props.message === "string" ? props.message : row.event,
+    message: describeError(row.event, props),
     stack: typeof props.stack === "string" ? props.stack : null,
     account: (row.person_id && accounts.get(row.person_id)) || null,
   };
+}
+
+/**
+ * The feed's one-line headline. Desktop errors carry a `context` (where it happened) and update
+ * failures a `phase`; leading with those is what makes a wall of messages scannable.
+ */
+function describeError(event: string, props: Record<string, unknown>): string {
+  const message = typeof props.message === "string" ? props.message : event;
+  if (event === "update_failed" && typeof props.phase === "string") {
+    const target = typeof props.to_version === "string" ? ` → ${props.to_version}` : "";
+    return `update ${props.phase} failed${target}: ${message}`;
+  }
+  if (typeof props.context === "string" && props.context && props.context !== message) {
+    return `[${props.context}] ${message}`;
+  }
+  return message;
 }
 
 /**

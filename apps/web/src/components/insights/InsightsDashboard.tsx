@@ -14,6 +14,7 @@ import { MigrationStatePanel } from "./MigrationStatePanel";
 import { PanelLoading } from "./PanelShell";
 import { PmfPanel } from "./PmfPanel";
 import { RawStreamPanel } from "./RawStreamPanel";
+import { ReleaseHealthPanel } from "./ReleaseHealthPanel";
 import { RetentionPanel } from "./RetentionPanel";
 import { RevenuePanel } from "./RevenuePanel";
 import { TargetBanner } from "./TargetBanner";
@@ -37,6 +38,7 @@ const panels = [
   ["Active users", ActiveUsersPanel],
   ["Engagement", EngagementPanel],
   ["Retention", RetentionPanel],
+  ["Release health", ReleaseHealthPanel],
   ["Install health", InstallHealthPanel],
   ["Product-market fit", PmfPanel],
   ["Errors", ErrorsPanel],

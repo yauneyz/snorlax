@@ -431,6 +431,25 @@ export type AnalyticsInstallHealthRow = {
   install_failed: number;
 };
 
+/** One desktop release (migration 0025). */
+export type AnalyticsReleaseHealthRow = {
+  version: string;
+  first_seen: string | null;
+  devices: number;
+  fresh_installs: number;
+  updated_devices: number;
+  downloaded_devices: number;
+  prompts_accepted: number;
+  prompts_deferred: number;
+  deferring_devices: number;
+  update_failed_devices: number;
+  uninstalls: number;
+  uninstalled_within_7d_of_update: number;
+  error_events: number;
+  error_devices: number;
+  disconnected_devices: number;
+};
+
 export type AnalyticsRevenueSummaryRow = {
   active_subscriptions: number;
   active_trials: number;

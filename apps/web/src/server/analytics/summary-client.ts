@@ -10,6 +10,7 @@ import type {
   InstallHealthMetrics,
   LandingPageMetrics,
   PanelData,
+  ReleaseHealthMetrics,
   RetentionCohortMetrics,
   RevenueMetrics,
   TrailMetrics,
@@ -35,6 +36,7 @@ interface WidgetSummary {
   landingPages: Section<LandingPageMetrics[]>;
   blogPosts: Section<BlogPostMetrics[]>;
   trail: Section<TrailMetrics>;
+  releaseHealth: Section<ReleaseHealthMetrics[]>;
 }
 
 type FetchResult = { ok: true; summary: WidgetSummary } | { ok: false; message: string };

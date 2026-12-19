@@ -15,6 +15,7 @@ import { retentionPct } from "@/server/analytics/queries/helpers";
 import { queryInstallHealthFromDb } from "@/server/analytics/queries/install-health";
 import { queryLandingPagesFromDb, toLandingPageMetrics } from "@/server/analytics/queries/landing-pages";
 import { queryPmf } from "@/server/analytics/queries/pmf";
+import { queryReleaseHealthFromDb, toReleaseHealthMetrics } from "@/server/analytics/queries/release-health";
 import { queryRetentionFromDb } from "@/server/analytics/queries/retention";
 import { queryRevenueFromDb, toRevenueMetrics } from "@/server/analytics/queries/revenue";
 import { queryTrailFromDb, toTrailMetrics } from "@/server/analytics/queries/trail";
@@ -81,6 +82,7 @@ async function buildSummary() {
     blogPosts,
     trail,
     pmf,
+    releaseHealth,
   ] = await Promise.all([
     queryFunnelFromDb(target),
     queryActiveUsersFromDb(target),
@@ -94,6 +96,7 @@ async function buildSummary() {
     queryBlogPostsFromDb(target),
     queryTrailFromDb(target),
     queryPmf(target),
+    queryReleaseHealthFromDb(target),
   ]);
 
   const body = {
@@ -181,6 +184,10 @@ async function buildSummary() {
     // uses `ignoreUnknownKeys = true`, so this is safe to add without touching widget code —
     // only the full Insights app screen reads it.
     pmf: section(pmf, (row) => row),
+
+    // Per desktop release: adoption, update reluctance, churn after updating, errors (migration
+    // 0025). Older app builds ignore unknown keys.
+    releaseHealth: section(releaseHealth, toReleaseHealthMetrics),
   };
 
   return body;
