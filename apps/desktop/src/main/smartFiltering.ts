@@ -108,7 +108,7 @@ async function handleJudgeRequested(service: ServiceConnection, request: JudgeRe
       await service.request('submitJudgeVerdict', { requestId: request.requestId, verdict: 'allow', reason: '', regions });
     } catch (error) {
       // The daemon's bounded timeout leaves unknown regions visible. Never cache a failed call.
-      logger.warn(`[universal] classification failed: ${(error as Error).message}`);
+      logger.error('[universal] classification failed', error);
     }
     return;
   }
@@ -117,9 +117,14 @@ async function handleJudgeRequested(service: ServiceConnection, request: JudgeRe
     verdict = await callJudgeEndpoint(request);
   } catch (e) {
     // The daemon's timeout sweep produces the fallback for this request.
-    logger.warn(`[judge] call failed for ${request.requestId}: ${(e as Error).message}`);
+    logger.error('[judge] call failed', e);
     markAiConnectionFailed(e);
-    try { await service.request('setSmartFilteringEnabled', { enabled: false }); } catch { /* fallback still applies */ }
+    try {
+      await service.request('setSmartFilteringEnabled', { enabled: false });
+    } catch (disableError) {
+      // The daemon's fallback still applies, but smart filtering may now be stuck on.
+      logger.error('[judge] could not disable smart filtering after a failure', disableError);
+    }
     return;
   }
 
@@ -127,8 +132,13 @@ async function handleJudgeRequested(service: ServiceConnection, request: JudgeRe
     await service.request('submitJudgeVerdict', { requestId: request.requestId, ...verdict });
     logger.info('[judge] verdict accepted by daemon', { requestId: request.requestId, verdict: verdict.verdict });
   } catch (e) {
-    logger.warn(`[judge] submitJudgeVerdict failed for ${request.requestId}: ${(e as Error).message}`);
+    logger.error('[judge] submitJudgeVerdict failed', e);
     markAiConnectionFailed(e);
-    try { await service.request('setSmartFilteringEnabled', { enabled: false }); } catch { /* fallback still applies */ }
+    try {
+      await service.request('setSmartFilteringEnabled', { enabled: false });
+    } catch (disableError) {
+      // The daemon's fallback still applies, but smart filtering may now be stuck on.
+      logger.error('[judge] could not disable smart filtering after a failure', disableError);
+    }
   }
 }

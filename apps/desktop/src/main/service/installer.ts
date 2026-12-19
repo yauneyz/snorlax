@@ -196,7 +196,7 @@ export async function ensureServiceCurrent(service: ServiceConnection): Promise<
   try {
     running = await service.request('ping', undefined);
   } catch (error) {
-    logger.warn('[installer] cannot query service version', error);
+    logger.error('[installer] cannot query service version; skipping the upgrade check', error);
     return;
   }
 

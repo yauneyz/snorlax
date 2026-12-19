@@ -253,10 +253,14 @@ const api = {
     ipcRenderer.invoke(Channels.testAiConnection, input),
 
   /** Report an uncaught renderer error/rejection so it's tracked and pushed like a main-process one. */
-  // Swallows its own failure: callers sit in the renderer's `unhandledrejection` listener, so a
-  // rejection here would re-enter that listener and report the reporter instead of the original.
+  // Never rejects: callers sit in the renderer's `unhandledrejection` listener, so a rejection
+  // here would re-enter that listener and report the reporter instead of the original. This is
+  // the end of the line (there's no channel left to report on), so it goes to the console, which
+  // a dev build shows and a packaged build's devtools still keep.
   reportRendererError: (message: string, stack?: string): Promise<void> =>
-    ipcRenderer.invoke(Channels.reportRendererError, { message, stack }).catch(() => undefined),
+    ipcRenderer.invoke(Channels.reportRendererError, { message, stack }).catch((error: unknown) => {
+      console.error('[talysman] could not report renderer error', { message, stack }, error);
+    }),
 
   /** Messages pushed to this app from the server; re-pull on the `messagesChanged` app event. */
   appMessages: (): Promise<AppMessage[]> => ipcRenderer.invoke(Channels.appMessages),

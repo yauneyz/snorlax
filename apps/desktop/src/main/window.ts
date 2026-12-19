@@ -30,6 +30,19 @@ let mainWindow: BrowserWindow | null = null;
  */
 let windowsAllowed = false;
 
+/**
+ * Renderer kills during quit/update are reported (so a pattern is still visible) but tagged, so
+ * the feed can tell "Windows tore the app down for an installer" from "the UI crashed".
+ */
+let appQuitting = false;
+app.on('before-quit', () => {
+  appQuitting = true;
+});
+
+/** A single renderer death has been observed to fire this twice in the same millisecond. */
+let lastRenderGone: { key: string; at: number } | undefined;
+const RENDER_GONE_DEDUPE_MS = 2_000;
+
 export function allowWindows(): void {
   windowsAllowed = true;
 }
@@ -71,13 +84,25 @@ export function createWindow(): BrowserWindow {
   // "UI fails to open" case a bootstrap try/catch can't see: the window is created fine but
   // the page inside it never loads, or the renderer dies after loading.
   win.webContents.on('did-fail-load', (_e, errorCode, errorDescription) => {
+    logger.errorLocal(`[window] did-fail-load ${errorCode}: ${errorDescription}`);
     track('window_load_failed', { message: `did-fail-load ${errorCode}: ${errorDescription}` });
     void flushEvents();
   });
   win.webContents.on('render-process-gone', (_e, details) => {
     // 'clean-exit' is a normal renderer exit (e.g. during app quit), not a failure.
     if (details.reason === 'clean-exit') return;
-    track('window_load_failed', { message: `render-process-gone: ${details.reason}` });
+    const key = `${details.reason}:${details.exitCode}`;
+    const now = Date.now();
+    if (lastRenderGone && lastRenderGone.key === key && now - lastRenderGone.at < RENDER_GONE_DEDUPE_MS) return;
+    lastRenderGone = { key, at: now };
+    logger.errorLocal(`[window] renderer gone: ${details.reason} (exit ${details.exitCode})`);
+    track('window_load_failed', {
+      message: `render-process-gone: ${details.reason}${appQuitting ? ' (while quitting)' : ''}`,
+      reason: details.reason,
+      exit_code: details.exitCode,
+      during_quit: appQuitting,
+      uptime_s: Math.round(process.uptime()),
+    });
     void flushEvents();
   });
 

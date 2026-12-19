@@ -45,7 +45,7 @@ export async function uninstallService(service: ServiceConnection): Promise<Unin
         };
       }
     } catch (error) {
-      logger.warn('[uninstaller] could not check focus state before uninstall', error);
+      logger.error('[uninstaller] could not check focus state before uninstall', error);
     }
   }
 
@@ -60,7 +60,7 @@ export async function uninstallService(service: ServiceConnection): Promise<Unin
     // osascript folds a declined admin prompt and a genuine failure into one generic error, and
     // talysman-svcctl's own safety guard exits nonzero too — don't guess which happened, just
     // verify the actual launchd/plist state below instead of trusting this catch.
-    logger.warn('[uninstaller] elevated uninstall command reported an error', error);
+    logger.error('[uninstaller] elevated uninstall command reported an error', error);
   }
 
   const stillLoaded = await commandSucceeds('launchctl', ['print', MAC_SERVICE_LABEL]);

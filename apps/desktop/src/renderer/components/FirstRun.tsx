@@ -143,8 +143,10 @@ export function FirstRun({ onDone }: { onDone: () => void }) {
     try {
       const res = await request('listRemovableDrives', undefined);
       setDrives(res.drives);
-    } catch {
-      // A drive scan failure isn't worth blocking setup over; the Keys page reports it properly.
+    } catch (error) {
+      // Not worth blocking setup over, but a drive scan that fails is still a fault to hear about.
+      const err = error instanceof Error ? error : new Error(String(error));
+      void window.api.reportRendererError(`listRemovableDrives failed during first run: ${err.message}`, err.stack);
     }
   }, []);
 

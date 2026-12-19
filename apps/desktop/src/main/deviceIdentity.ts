@@ -18,6 +18,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { app } from 'electron';
 import { logger } from './logging.js';
+import { isMissingFileError } from './errorUtils.js';
 
 const DEVICE_ID_FILE = 'device-id.json';
 
@@ -47,15 +48,16 @@ export async function loadDeviceIdentity(): Promise<{ identity: DeviceIdentity }
       };
       return { identity: deviceCache };
     }
-  } catch {
-    // Missing or unreadable: this is a first run.
+  } catch (error) {
+    // Missing: this is a first run. Unreadable/corrupt is not — a new id splits this device in two.
+    if (!isMissingFileError(error)) logger.error('[analytics] device id unreadable; minting a new one', error);
   }
 
   const identity: DeviceIdentity = { deviceId: randomUUID(), installedAt: new Date().toISOString() };
   try {
     await writeFile(await pathFor(DEVICE_ID_FILE), JSON.stringify(identity), { mode: 0o600 });
   } catch (error) {
-    logger.warn('[analytics] could not persist device id', error);
+    logger.error('[analytics] could not persist device id', error);
   }
   deviceCache = identity;
   return { identity };

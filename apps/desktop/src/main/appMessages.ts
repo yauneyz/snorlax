@@ -18,6 +18,7 @@ import { loadDeviceIdentity } from './deviceIdentity.js';
 import { Channels } from './ipc/channels.js';
 import { logger } from './logging.js';
 import { showMainWindow } from './window.js';
+import { isMissingFileError, isNetworkError } from './errorUtils.js';
 
 const FETCH_TIMEOUT_MS = 5_000;
 /** Messages are announcements, not alerts: every 4 hours (plus each launch) is plenty, and it is
@@ -33,7 +34,10 @@ let pollTimer: ReturnType<typeof setInterval> | undefined;
 async function requestHeaders(): Promise<Record<string, string>> {
   const { identity } = await loadDeviceIdentity();
   // The token only adds account-targeted messages; failing to get one must not cost the device's.
-  const token = await getAccessToken().catch(() => null);
+  const token = await getAccessToken().catch((error: unknown) => {
+    logger.error('[messages] could not get an access token; fetching device messages only', error);
+    return null;
+  });
   return {
     [DEVICE_HEADERS.id]: identity.deviceId,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -45,7 +49,8 @@ async function loadSeen(): Promise<Set<string>> {
     const raw = await readFile(join(app.getPath('userData'), SEEN_FILE), 'utf8');
     const ids = JSON.parse(raw) as unknown;
     return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[messages] seen-ids file unreadable; resetting it', error);
     return new Set();
   }
 }
@@ -54,7 +59,7 @@ async function saveSeen(seen: Set<string>): Promise<void> {
   try {
     await writeFile(join(app.getPath('userData'), SEEN_FILE), JSON.stringify([...seen]), 'utf8');
   } catch (error) {
-    logger.warn('[messages] failed to persist seen ids', error);
+    logger.error('[messages] failed to persist seen ids', error);
   }
 }
 
@@ -67,7 +72,8 @@ async function postReceipt(messageId: string, status: 'seen' | 'dismissed'): Pro
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
   } catch (error) {
-    logger.warn(`[messages] failed to record ${status} receipt`, error);
+    if (isNetworkError(error)) logger.warn(`[messages] failed to record ${status} receipt (offline)`, error);
+    else logger.error(`[messages] failed to record ${status} receipt`, error);
   }
 }
 
@@ -105,7 +111,8 @@ async function fetchMessages(): Promise<AppMessage[]> {
     current = appMessageListSchema.parse(await res.json());
   } catch (error) {
     // Keep whatever we last had: a flaky network shouldn't make a banner vanish.
-    logger.warn('[messages] fetch failed', error);
+    if (isNetworkError(error)) logger.warn('[messages] fetch failed (offline)', error);
+    else logger.error('[messages] fetch failed', error);
   }
   return current;
 }

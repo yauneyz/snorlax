@@ -11,6 +11,7 @@ import { config } from '../config.js';
 import { bridgedUrl } from '../analyticsBridge.js';
 import { getAccessToken } from './supabase.js';
 import { track } from '../analytics.js';
+import { logger } from '../logging.js';
 
 interface BillingResult {
   ok: boolean;
@@ -38,7 +39,10 @@ async function callDesktopApi(
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    const data = (await res.json().catch((error: unknown) => {
+      logger.error(`[billing] ${path} returned a non-JSON body (HTTP ${res.status})`, error);
+      return null;
+    })) as { error?: string } | null;
     if (!res.ok) {
       return { ok: false, message: data?.error ?? `Request failed: ${res.status}` };
     }

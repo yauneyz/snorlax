@@ -11,6 +11,7 @@ import { app, safeStorage } from 'electron';
 import { readFile, writeFile, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logger } from '../logging.js';
+import { isMissingFileError } from '../errorUtils.js';
 
 const STORE_FILE = 'supabase-auth.bin';
 
@@ -41,7 +42,9 @@ async function load(): Promise<Record<string, string>> {
       try {
         const raw = await readFile(await pathFor());
         cache = decode(raw);
-      } catch {
+      } catch (error) {
+        // Missing: signed out. Anything else (a failed decrypt) silently signs the user out.
+        if (!isMissingFileError(error)) logger.error('[auth] stored session unreadable; signing out', error);
         cache = {};
       }
       return cache;
@@ -57,7 +60,7 @@ async function persist(map: Record<string, string>): Promise<void> {
     : Buffer.from(text, 'utf8');
   await writeFile(await pathFor(), buf, { mode: 0o600 });
   if (!safeStorage.isEncryptionAvailable()) {
-    logger.warn('[auth] OS encryption unavailable — Supabase session stored unencrypted');
+    logger.error('[auth] OS encryption unavailable — Supabase session stored unencrypted');
   }
 }
 
@@ -88,7 +91,8 @@ export async function clearSession(): Promise<void> {
   loadPromise = Promise.resolve({});
   try {
     await rm(await pathFor(), { force: true });
-  } catch {
-    /* already gone */
+  } catch (error) {
+    // `force` already ignores a missing file, so this is a real failure: the session survives.
+    logger.error('[auth] could not delete stored session', error);
   }
 }

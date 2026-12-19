@@ -1,18 +1,25 @@
 import { setImmediate } from 'node:timers/promises';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { checkForAppUpdates, initUpdater } from '../../../apps/desktop/src/main/updater.js';
 import { logger } from '../../../apps/desktop/src/main/logging.js';
+import { track } from '../../../apps/desktop/src/main/analytics.js';
 
-const { updater, showMessageBox } = await vi.hoisted(async () => {
+const { updater, showMessageBox, verifySignature } = await vi.hoisted(async () => {
   const { EventEmitter } = await import('node:events');
+  const verifySignature = vi.fn();
   return {
-    updater: Object.assign(new EventEmitter(), { checkForUpdates: vi.fn() }),
+    // verifyUpdateCodeSignature is the NsisUpdater hook initUpdater wraps with a retry.
+    updater: Object.assign(new EventEmitter(), {
+      checkForUpdates: vi.fn(),
+      verifyUpdateCodeSignature: verifySignature as (names: string[], path: string) => Promise<string | null>,
+    }),
     showMessageBox: vi.fn(),
+    verifySignature,
   };
 });
 
 vi.mock('electron', () => ({
-  app: { isPackaged: true },
+  app: { isPackaged: true, getVersion: () => '0.12.0' },
   dialog: { showMessageBox },
 }));
 // Resolve the desktop-only dependency from its workspace.
@@ -20,34 +27,96 @@ vi.mock('../../../apps/desktop/node_modules/electron-updater', () => ({
   default: { autoUpdater: updater },
 }));
 vi.mock('../../../apps/desktop/src/main/logging.js', () => ({
-  logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+  logger: { info: vi.fn(), error: vi.fn(), errorLocal: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
+vi.mock('../../../apps/desktop/src/main/analytics.js', () => ({ track: vi.fn() }));
 
-it('handles a background signature failure after the update check returns', async () => {
+beforeEach(() => {
+  vi.mocked(track).mockClear();
+  vi.mocked(logger.errorLocal).mockClear();
+});
+
+async function withWindows<T>(fn: () => Promise<T>): Promise<T> {
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'win32' });
-  let stop: (() => void) | undefined;
   try {
-    stop = initUpdater();
-    const download = Promise.withResolvers<string[]>();
-    updater.checkForUpdates.mockResolvedValue({
-      isUpdateAvailable: true,
-      updateInfo: { version: '0.13.0' },
-      downloadPromise: download.promise,
-    });
-    await expect(checkForAppUpdates()).resolves.toEqual({
-      status: 'update-available',
-      version: '0.13.0',
-    });
-
-    const error = new Error('Get-AuthenticodeSignature failed');
-    updater.emit('error', error);
-    download.reject(error);
-    await setImmediate(); // Give Node a turn to report any unhandled rejection to Vitest.
-    expect(logger.error).toHaveBeenCalledWith('[updater] error', error);
-    expect(showMessageBox).not.toHaveBeenCalled();
+    return await fn();
   } finally {
-    stop?.();
     Object.defineProperty(process, 'platform', { value: platform });
   }
+}
+
+it('reports a background signature failure once, without an unhandled rejection', async () => {
+  await withWindows(async () => {
+    const stop = initUpdater();
+    try {
+      const download = Promise.withResolvers<string[]>();
+      updater.checkForUpdates.mockResolvedValue({
+        isUpdateAvailable: true,
+        updateInfo: { version: '0.13.0' },
+        downloadPromise: download.promise,
+      });
+      await expect(checkForAppUpdates()).resolves.toEqual({
+        status: 'update-available',
+        version: '0.13.0',
+      });
+
+      // electron-updater surfaces one failure twice: the 'error' event and the download promise.
+      const error = new Error('Get-AuthenticodeSignature failed');
+      updater.emit('error', error);
+      download.reject(error);
+      await setImmediate(); // Give Node a turn to report any unhandled rejection to Vitest.
+
+      expect(logger.errorLocal).toHaveBeenCalledWith(expect.stringContaining('[updater]'), error);
+      const failures = vi.mocked(track).mock.calls.filter(([event]) => event === 'update_failed');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![1]).toMatchObject({
+        from_version: '0.12.0',
+        message: 'Get-AuthenticodeSignature failed',
+      });
+      expect(showMessageBox).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+});
+
+it('retries a signature check that failed to run, reporting each failed attempt', async () => {
+  vi.useFakeTimers();
+  try {
+    await withWindows(async () => {
+      verifySignature.mockReset();
+      verifySignature.mockRejectedValueOnce(new Error('Command failed: Get-AuthenticodeSignature'));
+      verifySignature.mockResolvedValueOnce(null);
+      const stop = initUpdater();
+      try {
+        const verified = updater.verifyUpdateCodeSignature(['Talysman'], 'C:\\temp\\setup.exe');
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(verified).resolves.toBeNull();
+        expect(verifySignature).toHaveBeenCalledTimes(2);
+        expect(track).toHaveBeenCalledWith(
+          'update_failed',
+          expect.objectContaining({ phase: 'verify', attempt: 1, will_retry: true }),
+        );
+      } finally {
+        stop();
+      }
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('never retries a signature that was checked and found wrong', async () => {
+  await withWindows(async () => {
+    verifySignature.mockReset();
+    verifySignature.mockResolvedValueOnce('publisher mismatch');
+    const stop = initUpdater();
+    try {
+      await expect(updater.verifyUpdateCodeSignature(['Talysman'], 'setup.exe')).resolves.toBe('publisher mismatch');
+      expect(verifySignature).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
 });

@@ -5,6 +5,8 @@ import { homedir, platform } from 'node:os';
 import { promisify } from 'node:util';
 import type { AppRef } from '@talysman/shared';
 import type { AppPickerItem } from '../shared/appPicker.js';
+import { isMissingFileError } from './errorUtils.js';
+import { logger } from './logging.js';
 
 interface DesktopEntry {
   name?: string;
@@ -147,7 +149,8 @@ async function collectFiles(root: string, extension: string): Promise<string[]> 
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error(`[appDiscovery] cannot list ${root}`, error);
     return out;
   }
 
@@ -198,7 +201,7 @@ async function listLinuxInstalledApps(): Promise<AppPickerItem[]> {
       const item = linuxPickerItemFromDesktopFile(await readFile(file, 'utf8'), file);
       if (item) items.push(item);
     } catch {
-      // Ignore unreadable or malformed desktop entries.
+      // Third-party .desktop files are routinely malformed; skipping one is expected, not a fault.
     }
   }
 
@@ -243,7 +246,8 @@ async function collectMacAppBundles(root: string): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error(`[appDiscovery] cannot list ${root}`, error);
     return [];
   }
 

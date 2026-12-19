@@ -24,6 +24,7 @@ import { logger } from './logging.js';
 import { loadDeviceIdentity, pathFor } from './deviceIdentity.js';
 import { getAccessToken } from './auth/supabase.js';
 import { isServiceError, type ServiceConnection } from './service/connection.js';
+import { isMissingFileError, scrubProps } from './errorUtils.js';
 
 const TELEMETRY_FILE = 'telemetry.json';
 const QUEUE_FILE = 'analytics-queue.ndjson';
@@ -50,6 +51,8 @@ interface TelemetryState {
   lastUsageSeq?: number;
   /** UTC date (`YYYY-MM-DD`) of the last accepted DAU-UI ping — at most one per day. */
   lastUiPingDate?: string;
+  /** The app version that last ran on this device; a different value at launch = an update. */
+  lastAppVersion?: string;
 }
 
 interface UsageDay {
@@ -80,7 +83,12 @@ export type DesktopAnalyticsEvent =
   | 'main_process_error'
   | 'renderer_error'
   | 'service_disconnected'
-  | 'ipc_handler_error';
+  | 'service_reconnected'
+  | 'ipc_handler_error'
+  | 'app_updated'
+  | 'update_downloaded'
+  | 'update_prompt_answered'
+  | 'update_failed';
 
 let telemetryCache: TelemetryState | undefined;
 let queueCache: string[] | undefined;
@@ -126,9 +134,11 @@ async function loadTelemetry(): Promise<TelemetryState> {
       focusSessionsTracked: parsed.focusSessionsTracked ?? 0,
       lastUsageSeq: parsed.lastUsageSeq ?? 0,
       lastUiPingDate: parsed.lastUiPingDate,
+      lastAppVersion: parsed.lastAppVersion,
       // drainUsageSupported is intentionally not restored from disk — cached per session only.
     };
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[analytics] telemetry state unreadable; resetting it', error);
     telemetryCache = { focusSessionsTracked: 0, lastUsageSeq: 0 };
   }
   return telemetryCache;
@@ -140,7 +150,7 @@ async function saveTelemetry(state: TelemetryState): Promise<void> {
     const { drainUsageSupported: _sessionOnly, ...persisted } = state;
     await writeFile(await pathFor(TELEMETRY_FILE), JSON.stringify(persisted), { mode: 0o600 });
   } catch (error) {
-    logger.warn('[analytics] could not persist telemetry state', error);
+    logger.error('[analytics] could not persist telemetry state', error);
   }
 }
 
@@ -167,7 +177,8 @@ async function loadQueue(): Promise<string[]> {
   try {
     const raw = await readFile(await pathFor(QUEUE_FILE), 'utf8');
     queueCache = raw.split('\n').filter(Boolean);
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[analytics] event queue unreadable; starting empty', error);
     queueCache = [];
   }
   return queueCache;
@@ -178,7 +189,7 @@ async function saveQueue(lines: string[]): Promise<void> {
   try {
     await writeFile(await pathFor(QUEUE_FILE), lines.length ? lines.join('\n') + '\n' : '', { mode: 0o600 });
   } catch (error) {
-    logger.warn('[analytics] could not persist analytics queue', error);
+    logger.error('[analytics] could not persist analytics queue', error);
   }
 }
 
@@ -200,10 +211,13 @@ export function track(
       occurred_at: occurredAt ?? new Date().toISOString(),
       app_version: app.getVersion(),
       platform: analyticsPlatform(),
-      props: props ?? {},
+      // Error messages and stacks carry file paths with the OS account name in them.
+      props: scrubProps(props ?? {}),
     });
     const queue = await loadQueue();
     await saveQueue(appendCapped(queue, line));
+  }).catch((error: unknown) => {
+    logger.error(`[analytics] could not queue ${event}`, error);
   });
 }
 
@@ -224,12 +238,27 @@ async function postTrackEvent(line: string): Promise<'sent' | 'retry' | 'drop'> 
       signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
     });
     if (res.ok) return 'sent';
-    if (res.status >= 500) return 'retry';
-    logger.warn(`[analytics] event rejected (HTTP ${res.status}), dropping`, line);
+    if (res.status >= 500) {
+      logger.error(`[analytics] ingest API failed (HTTP ${res.status}); will retry`);
+      return 'retry';
+    }
+    // A 4xx means this client and the server's schema disagree — a bug on our side, and the
+    // event is gone for good. Say which one and why.
+    const reason = (await res.text().catch((e: unknown) => `(body unreadable: ${String(e)})`)).slice(0, 500);
+    logger.error(`[analytics] ${eventNameOf(line)} rejected (HTTP ${res.status}), dropping: ${reason}`);
     return 'drop';
   } catch (error) {
+    // Offline or the API is unreachable: expected on laptops, retried on the next flush.
     logger.warn('[analytics] flush request failed', error);
     return 'retry';
+  }
+}
+
+function eventNameOf(line: string): string {
+  try {
+    return String((JSON.parse(line) as { event?: unknown }).event);
+  } catch (error) {
+    return `(unparseable queued line: ${error instanceof Error ? error.message : String(error)})`;
   }
 }
 
@@ -259,7 +288,8 @@ async function loadUsage(): Promise<Record<string, UsageDay>> {
   if (usageCache) return usageCache;
   try {
     usageCache = JSON.parse(await readFile(await pathFor(USAGE_FILE), 'utf8')) as Record<string, UsageDay>;
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[analytics] usage accumulator unreadable; resetting it', error);
     usageCache = {};
   }
   return usageCache;
@@ -270,7 +300,7 @@ async function saveUsage(data: Record<string, UsageDay>): Promise<void> {
   try {
     await writeFile(await pathFor(USAGE_FILE), JSON.stringify(data), { mode: 0o600 });
   } catch (error) {
-    logger.warn('[analytics] could not persist usage accumulator', error);
+    logger.error('[analytics] could not persist usage accumulator', error);
   }
 }
 
@@ -296,9 +326,13 @@ async function pingUiActiveOncePerDay(): Promise<void> {
       body: JSON.stringify({ device_id: identity.deviceId, kind: 'ui' }),
       signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
     });
-    if (!res.ok) return;
-  } catch {
-    return; // retried on the next flush or window open
+    if (!res.ok) {
+      logger.error(`[analytics] active ping rejected (HTTP ${res.status}); will retry`);
+      return;
+    }
+  } catch (error) {
+    logger.warn('[analytics] active ping request failed; will retry', error); // offline
+    return;
   }
   await chain(async () => {
     const current = await loadTelemetry();
@@ -380,7 +414,8 @@ async function flushUsageExact(service: ServiceConnection, deviceId: string): Pr
       await saveTelemetry({ ...telemetry, drainUsageSupported: false });
       return flushUsageObserved(deviceId);
     }
-    return; // transient — retry next cycle
+    logger.error('[analytics] drainUsage failed; will retry next cycle', error);
+    return;
   }
   await saveTelemetry({ ...telemetry, drainUsageSupported: true });
 
@@ -443,8 +478,13 @@ async function postUsageRows(deviceId: string, rows: readonly unknown[]): Promis
       body: JSON.stringify({ device_id: deviceId, rows }),
       signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
     });
+    if (!res.ok) {
+      const reason = (await res.text().catch((e: unknown) => `(body unreadable: ${String(e)})`)).slice(0, 500);
+      logger.error(`[analytics] usage rows rejected (HTTP ${res.status}): ${reason}`);
+    }
     return res.ok;
-  } catch {
+  } catch (error) {
+    logger.warn('[analytics] usage flush request failed; will retry', error); // offline
     return false;
   }
 }
@@ -560,8 +600,42 @@ export async function trackAppInstalledOnce(): Promise<void> {
   );
 }
 
+/**
+ * Emits `app_updated` on the first launch of a new version — the denominator for "did this
+ * release spook people" (uninstalls and errors per version in the release-health view). A device
+ * that predates this tracking has no recorded version, so its first report says from 'unknown'.
+ * A brand-new install records its version silently: that's app_installed, not an update.
+ */
+export async function trackAppVersionChange(): Promise<void> {
+  const current = app.getVersion();
+  await chain(async () => {
+    const telemetry = await loadTelemetry();
+    const previous = telemetry.lastAppVersion;
+    if (previous === current) return;
+    const isFreshInstall = previous === undefined && !telemetry.appInstalledReported;
+    await saveTelemetry({ ...telemetry, lastAppVersion: current });
+    if (isFreshInstall) return;
+    track('app_updated', { from_version: previous ?? 'unknown', to_version: current });
+  });
+}
+
+const beforeShutdownFlush: Array<() => void> = [];
+
+/** Run `fn` just before the quit flush, so anything it tracks rides along (errorReporting's
+ * repeat summary uses this; a hook keeps this module from importing errorReporting). */
+export function onBeforeShutdownFlush(fn: () => void): void {
+  beforeShutdownFlush.push(fn);
+}
+
 /** Best-effort flush on quit, bounded so shutdown is never blocked on the network. */
 export async function shutdownFlush(): Promise<void> {
+  for (const fn of beforeShutdownFlush) {
+    try {
+      fn();
+    } catch (error) {
+      logger.error('[analytics] shutdown hook failed', error);
+    }
+  }
   await Promise.race([
     flushNow(boundService),
     new Promise((resolve) => setTimeout(resolve, QUIT_FLUSH_TIMEOUT_MS)),

@@ -10,6 +10,12 @@
  * logger fell back to `console`, which goes nowhere for a windowed process, so a packaged app
  * that failed at startup left no trace on disk at all. Never let that happen again: writing the
  * file ourselves depends on nothing that packaging can drop.
+ *
+ * `error` is also the remote-reporting seam: every `logger.error` is forwarded to the reporter
+ * that errorReporting.ts installs at startup, so an error logged anywhere reaches the Insights
+ * errors feed without the call site having to remember a second step. Sites that already report
+ * the failure through a more specific event (bootstrap_failed, ipc_handler_error, ...) use
+ * `errorLocal` so it isn't counted twice. Nothing is filtered here: if it's an error, it's sent.
  */
 
 type Level = 'info' | 'warn' | 'error' | 'debug';
@@ -19,6 +25,8 @@ interface Logger {
   warn: (...args: unknown[]) => void;
   error: (...args: unknown[]) => void;
   debug: (...args: unknown[]) => void;
+  /** Disk + console only. For failures the caller reports through its own analytics event. */
+  errorLocal: (...args: unknown[]) => void;
   /** Absolute path of the error log, or null when running outside Electron (unit tests). */
   errorLogPath: () => string | null;
 }
@@ -82,17 +90,42 @@ function appendError(args: unknown[]): void {
   }
 }
 
+type ErrorReporter = (args: unknown[]) => void;
+let errorReporter: ErrorReporter | undefined;
+let reporting = false;
+
+/** Installed once by errorReporting.ts; kept as a setter so this module imports nothing. */
+export function setErrorReporter(reporter: ErrorReporter | undefined): void {
+  errorReporter = reporter;
+}
+
+function forwardToReporter(args: unknown[]): void {
+  // A reporter that itself logs an error must not recurse into itself.
+  if (!errorReporter || reporting) return;
+  reporting = true;
+  try {
+    errorReporter(args);
+  } catch (error) {
+    console.error('[talysman:error] error reporter threw', error);
+    appendError(['error reporter threw', error]);
+  } finally {
+    reporting = false;
+  }
+}
+
 function makeLogger(): Logger {
   const emit =
-    (level: Level) =>
+    (level: Level, report = level === 'error') =>
     (...args: unknown[]) => {
       console[level === 'debug' ? 'log' : level](`[talysman:${level}]`, ...args);
       if (level === 'error') appendError(args);
+      if (report) forwardToReporter(args);
     };
   return {
     info: emit('info'),
     warn: emit('warn'),
     error: emit('error'),
+    errorLocal: emit('error', false),
     debug: emit('debug'),
     errorLogPath,
   };

@@ -10,6 +10,7 @@ import { app } from 'electron';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logger } from './logging.js';
+import { isMissingFileError } from './errorUtils.js';
 
 const STORE_FILE = 'onboarding.json';
 
@@ -44,8 +45,9 @@ export async function getOnboardingStatus(): Promise<OnboardingStatus> {
       completedAt: typeof parsed.completedAt === 'string' ? parsed.completedAt : undefined,
       version,
     };
-  } catch {
-    // Missing or unreadable: treat as a first run.
+  } catch (error) {
+    // Missing: a first run. Unreadable is not, but first-run is still the safe fallback.
+    if (!isMissingFileError(error)) logger.error('[onboarding] state unreadable; treating as first run', error);
     cache = { complete: false };
   }
 
@@ -63,7 +65,7 @@ export async function completeOnboarding(): Promise<OnboardingStatus> {
     await writeFile(await pathFor(), JSON.stringify(status), { mode: 0o600 });
   } catch (error) {
     // Not fatal — the walkthrough simply reappears next launch.
-    logger.warn('[onboarding] could not persist completion', error);
+    logger.error('[onboarding] could not persist completion', error);
   }
 
   cache = status;
@@ -75,7 +77,7 @@ export async function resetOnboarding(): Promise<OnboardingStatus> {
   try {
     await rm(await pathFor(), { force: true });
   } catch (error) {
-    logger.warn('[onboarding] could not clear the first-run flag', error);
+    logger.error('[onboarding] could not clear the first-run flag', error);
   }
 
   cache = { complete: false };

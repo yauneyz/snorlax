@@ -59,7 +59,7 @@ export async function bridgedUrl(target: string): Promise<string> {
     bridge.searchParams.set('to', target);
     return bridge.toString();
   } catch (error) {
-    logger.warn('[analytics] could not build bridge url; opening target directly', error);
+    logger.error('[analytics] could not build bridge url; opening target directly', error);
     return target;
   }
 }
@@ -98,6 +98,6 @@ export async function openWelcomeOnce(): Promise<void> {
 
     await shell.openExternal(await bridgedUrl(`${config.apiBaseUrl}/welcome`));
   } catch (error) {
-    logger.warn('[analytics] could not open the welcome page', error);
+    logger.error('[analytics] could not open the welcome page', error);
   }
 }

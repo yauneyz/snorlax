@@ -19,7 +19,16 @@ import { CONTACT_SUPPORT, DEEP_LINK_SCHEME, PROTOCOL_VERSION } from '@talysman/s
 import { productFeaturesForEnvironment } from '@talysman/product';
 import { config } from './config.js';
 import { logger } from './logging.js';
-import { flushEvents, initAnalytics, recordAppOpen, shutdownFlush, track, trackAppInstalledOnce } from './analytics.js';
+import {
+  flushEvents,
+  initAnalytics,
+  recordAppOpen,
+  shutdownFlush,
+  track,
+  trackAppInstalledOnce,
+  trackAppVersionChange,
+} from './analytics.js';
+import { installErrorReporting } from './errorReporting.js';
 import { openWelcomeOnce } from './analyticsBridge.js';
 import { registerIpcHandlers } from './ipc/handlers.js';
 import { waitForService, WINDOWS_STARTUP_MS } from './service/startup.js';
@@ -61,15 +70,26 @@ app.setAppUserModelId('com.talysman.app');
 // reports it and exits rather than trying to keep running; an unhandledRejection is generally
 // recoverable (a floating promise), so this only reports it and lets the app keep going —
 // upgrading Node's default silent-warning behavior into something we actually see.
+installErrorReporting();
 process.on('uncaughtException', (error) => {
-  logger.error('[main] uncaughtException', error);
-  track('main_process_error', { message: error.message, stack: error.stack?.slice(0, 4000), fatal: true });
+  logger.errorLocal('[main] uncaughtException', error);
+  track('main_process_error', {
+    context: 'uncaughtException',
+    message: error.message,
+    stack: error.stack?.slice(0, 4000),
+    fatal: true,
+  });
   void shutdownFlush().finally(() => process.exit(1));
 });
 process.on('unhandledRejection', (reason) => {
   const error = reason instanceof Error ? reason : new Error(String(reason));
-  logger.error('[main] unhandledRejection', error);
-  track('main_process_error', { message: error.message, stack: error.stack?.slice(0, 4000), fatal: false });
+  logger.errorLocal('[main] unhandledRejection', error);
+  track('main_process_error', {
+    context: 'unhandledRejection',
+    message: error.message,
+    stack: error.stack?.slice(0, 4000),
+    fatal: false,
+  });
   void flushEvents();
 });
 
@@ -94,7 +114,8 @@ async function connectOrRepairService(): Promise<{ service: ServiceConnection; m
   try {
     return await connectService();
   } catch (error) {
-    logger.warn('[main] service unreachable on first connect', error);
+    // Self-heals below more often than not, but a dead service on launch is never normal.
+    logger.error('[main] service unreachable on first connect; attempting repair', error);
     const repaired = await repairUnreachableService(() => connectService(REPAIRED_CONNECT_TIMEOUT_MS));
     if (!repaired) throw error;
     return repaired;
@@ -132,7 +153,7 @@ async function relinquishSmartFiltering(): Promise<void> {
   const request = connectedService.request('setSmartFilteringEnabled', { enabled: false });
   const timeout = new Promise<void>((resolve) => setTimeout(resolve, CONNECT_TIMEOUT_MS));
   await Promise.race([request, timeout]).catch((e) => {
-    logger.warn('[main] failed to relinquish smart filtering on quit', e);
+    logger.error('[main] failed to relinquish smart filtering on quit', e);
   });
 }
 
@@ -149,6 +170,7 @@ async function bootstrap(): Promise<void> {
   // still reach this person (see appMessages.ts).
   void refreshAppMessages();
   await trackAppInstalledOnce();
+  await trackAppVersionChange();
   // Attempt delivery now, before connectService() — the service is exactly the step most
   // likely to fail on a first real install, and initAnalytics()'s flush never runs if it does.
   void flushEvents();
@@ -181,16 +203,6 @@ async function bootstrap(): Promise<void> {
   if (initialDeepLink) void handleDeepLink(initialDeepLink);
 }
 
-// A crash outside bootstrap's own catch (an async throw, a listener, a native callback) would
-// otherwise take the process down with nothing written anywhere — the packaged app has no console
-// attached to read. These two handlers are the difference between "it just closes" and a stack.
-process.on('uncaughtException', (e) => {
-  logger.error('[main] uncaught exception', e);
-});
-process.on('unhandledRejection', (reason) => {
-  logger.error('[main] unhandled rejection', reason);
-});
-
 // --- single instance ---
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -215,7 +227,7 @@ if (!gotLock) {
       app.quit();
       return;
     }
-    logger.error('[main] bootstrap failed', e);
+    logger.errorLocal('[main] bootstrap failed', e);
     const error = e instanceof Error ? e : new Error(String(e));
     track('bootstrap_failed', { message: error.message, stack: error.stack?.slice(0, 4000) });
     // Bounded best-effort flush so this event (and any app_installed/service_install_failed

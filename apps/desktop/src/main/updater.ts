@@ -5,10 +5,22 @@ import { join } from 'node:path';
 import { app, dialog } from 'electron';
 import electronUpdater, { type AppUpdater, type UpdateDownloadedEvent } from 'electron-updater';
 import { logger } from './logging.js';
+import { track } from './analytics.js';
+import { isMissingFileError, toError } from './errorUtils.js';
 
 const STARTUP_CHECK_DELAY_MS = 30_000;
 /** Long-running installs (tray apps rarely restart) still pick up releases between launches. */
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+/**
+ * electron-updater verifies the Windows installer by shelling out to PowerShell's
+ * Get-AuthenticodeSignature with a 20s timeout. On a busy machine (Defender scanning the
+ * freshly-downloaded .exe) that call can fail outright, which threw the whole update away —
+ * seen in production as "Command failed: ... Get-AuthenticodeSignature ...". A failure to *run*
+ * the check is retried; a check that runs and says the signature is wrong is never retried.
+ */
+const SIGNATURE_CHECK_RETRY_DELAYS_MS = [10_000, 30_000];
+
+type UpdatePhase = 'check' | 'download' | 'verify' | 'install';
 
 export type AppUpdateCheckResult =
   | { status: 'up-to-date'; version: string }
@@ -36,7 +48,9 @@ function selfUpdatingLinuxPackage(): boolean {
   try {
     const type = readFileSync(join(process.resourcesPath, 'package-type'), 'utf8').trim();
     return type === 'rpm' || type === 'pacman';
-  } catch {
+  } catch (error) {
+    // Absent on deb/AppImage/NixOS installs by design; anything else is a broken install.
+    if (!isMissingFileError(error)) logger.error('[updater] could not read package-type', error);
     return false;
   }
 }
@@ -79,6 +93,31 @@ export function initUpdater(): () => void {
   let promptOpen = false;
   let activeCheck: Promise<AppUpdateCheckResult> | null = null;
   let userDeferred = false;
+  /** What the updater is doing right now, so an 'error' event can say which step failed. */
+  let phase: UpdatePhase = 'check';
+  let targetVersion: string | undefined;
+  /** Each failure arrives up to three ways (the 'error' event, the check promise, the download
+   * promise); report it once. */
+  const reported = new WeakSet<Error>();
+
+  const reportUpdateFailure = (error: unknown, failedPhase: UpdatePhase = phase, extra: Record<string, unknown> = {}): void => {
+    const err = toError(error);
+    if (reported.has(err)) return;
+    reported.add(err);
+    logger.errorLocal(`[updater] ${failedPhase} failed`, err);
+    track('update_failed', {
+      phase: failedPhase,
+      from_version: app.getVersion(),
+      ...(targetVersion ? { to_version: targetVersion } : {}),
+      message: err.message.slice(0, 2000),
+      stack: err.stack?.slice(0, 4000),
+      ...extra,
+    });
+  };
+
+  installSignatureCheckRetry(autoUpdater, (error, attempt, willRetry) => {
+    reportUpdateFailure(error, 'verify', { attempt, will_retry: willRetry });
+  });
 
   const maybeOfferInstall = async (): Promise<void> => {
     if (!downloaded || promptOpen || userDeferred) return;
@@ -96,13 +135,25 @@ export function initUpdater(): () => void {
         cancelId: 1,
         noLink: true,
       });
+      track('update_prompt_answered', {
+        from_version: app.getVersion(),
+        to_version: version,
+        choice: response === 0 ? 'install' : 'later',
+      });
       if (response === 0) {
         logger.info(`[updater] installing ${version}`);
-        autoUpdater.quitAndInstall(false, true);
+        phase = 'install';
+        try {
+          autoUpdater.quitAndInstall(false, true);
+        } catch (error) {
+          reportUpdateFailure(error, 'install');
+        }
         return;
       }
       userDeferred = true;
       logger.info(`[updater] user deferred ${version}`);
+    } catch (error) {
+      reportUpdateFailure(error, 'install', { during: 'install prompt' });
     } finally {
       promptOpen = false;
     }
@@ -115,10 +166,12 @@ export function initUpdater(): () => void {
       userDeferred = false;
       try {
         logger.info('[updater] checking for updates');
+        phase = 'check';
         const result = await autoUpdater.checkForUpdates();
-        // electron-updater emits 'error' (logged below), then rejects the separate download
-        // promise. Handle it before any dialog can delay us, keeping the download in the background.
-        void result?.downloadPromise?.catch(() => undefined);
+        // electron-updater emits 'error', then rejects the separate download promise. Attach the
+        // handler before any dialog can delay us (an unattached rejection is an unhandled one),
+        // and report it — a download that never lands is an update the user never gets.
+        void result?.downloadPromise?.catch((error: unknown) => reportUpdateFailure(error, 'download'));
         await maybeOfferInstall();
 
         if (!result) {
@@ -133,7 +186,7 @@ export function initUpdater(): () => void {
         }
         return { status: 'up-to-date', version: app.getVersion() };
       } catch (error) {
-        logger.warn('[updater] update check failed', error);
+        reportUpdateFailure(error, 'check');
         return {
           status: 'error',
           message: error instanceof Error ? error.message : 'Unable to check for updates.',
@@ -151,6 +204,8 @@ export function initUpdater(): () => void {
 
   autoUpdater.on('update-available', (info) => {
     logger.info(`[updater] update available: ${info.version}`);
+    targetVersion = info.version;
+    phase = 'download';
   });
   autoUpdater.on('update-not-available', (info) => {
     logger.info(`[updater] current version is up to date (${info.version})`);
@@ -166,10 +221,11 @@ export function initUpdater(): () => void {
   autoUpdater.on('update-downloaded', (event) => {
     downloaded = event;
     logger.info(`[updater] update downloaded: ${event.version}`);
+    track('update_downloaded', { from_version: app.getVersion(), to_version: event.version });
     void maybeOfferInstall();
   });
   autoUpdater.on('error', (error) => {
-    logger.error('[updater] error', error);
+    reportUpdateFailure(error);
   });
 
   const startupTimer = setTimeout(() => void check(), STARTUP_CHECK_DELAY_MS);
@@ -180,5 +236,33 @@ export function initUpdater(): () => void {
   return () => {
     clearTimeout(startupTimer);
     clearInterval(interval);
+  };
+}
+
+type SignatureVerifier = (publisherNames: string[], path: string) => Promise<string | null>;
+
+/**
+ * Wrap electron-updater's Windows signature check (NsisUpdater only; other platforms lack the
+ * property) so a check that fails to *run* is retried after a pause. The verifier resolves a
+ * string when the signature is genuinely wrong — that answer is final and never retried.
+ */
+function installSignatureCheckRetry(
+  updater: AppUpdater,
+  onFailure: (error: unknown, attempt: number, willRetry: boolean) => void,
+): void {
+  const target = updater as AppUpdater & { verifyUpdateCodeSignature?: SignatureVerifier };
+  const original = target.verifyUpdateCodeSignature;
+  if (typeof original !== 'function') return;
+  target.verifyUpdateCodeSignature = async (publisherNames, path) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await original.call(updater, publisherNames, path);
+      } catch (error) {
+        const delay = SIGNATURE_CHECK_RETRY_DELAYS_MS[attempt - 1];
+        onFailure(error, attempt, delay !== undefined);
+        if (delay === undefined) throw error;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
   };
 }

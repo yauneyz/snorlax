@@ -48,8 +48,13 @@ describe('Windows service recovery', () => {
     sockets[4]!.emit('data', '{"kind":"response","id":4,"ok":true,"result":{}}\n');
     await ready;
     pipe.close();
-    expect(track).toHaveBeenCalledTimes(1);
-    expect(track).toHaveBeenCalledWith('service_disconnected', { message: 'Service closed the connection.' });
+    expect(track).toHaveBeenCalledTimes(2);
+    expect(track).toHaveBeenNthCalledWith(1, 'service_disconnected', {
+      message: 'Service closed the connection.',
+      connected_for_s: 0,
+    });
+    // The drop is paired with how long protection was actually down.
+    expect(track).toHaveBeenNthCalledWith(2, 'service_reconnected', { downtime_ms: 1500 });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -85,8 +90,9 @@ describe('Windows service recovery', () => {
     sockets[1]!.emit('connect');
     pipe.close();
     sockets[1]!.emit('close');
-    expect(track).toHaveBeenCalledTimes(1);
-    expect(track).toHaveBeenCalledWith('service_disconnected', { message: 'broken pipe' });
+    expect(track).toHaveBeenCalledTimes(2);
+    expect(track).toHaveBeenNthCalledWith(1, 'service_disconnected', { message: 'broken pipe', connected_for_s: 0 });
+    expect(track).toHaveBeenNthCalledWith(2, 'service_reconnected', { downtime_ms: 1500 });
   });
 
   it('accepts the legacy failure and preserves phase without allowing unbounded payloads', () => {

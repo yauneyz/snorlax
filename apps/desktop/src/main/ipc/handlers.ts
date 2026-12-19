@@ -169,7 +169,7 @@ function notifyBrowserWatchdogKilled(browser: string): void {
     // apps. Local mac builds are intentionally unsigned, so preserve the warning via a dialog.
     notification.once('failed', (_event, error) => {
       activeWatchdogNotifications.delete(notification);
-      logger.warn('[notification] native watchdog alert failed; using dialog fallback', error);
+      logger.error('[notification] native watchdog alert failed; using dialog fallback', error);
       showWatchdogKilledDialog(title);
     });
     notification.once('close', () => activeWatchdogNotifications.delete(notification));
@@ -178,7 +178,7 @@ function notifyBrowserWatchdogKilled(browser: string): void {
       notification.show();
     } catch (error) {
       activeWatchdogNotifications.delete(notification);
-      logger.warn('[notification] native watchdog alert threw; using dialog fallback', error);
+      logger.error('[notification] native watchdog alert threw; using dialog fallback', error);
       showWatchdogKilledDialog(title);
     }
     return;
@@ -202,9 +202,11 @@ function ipcHandle(channel: string, fn: IpcHandler): void {
     try {
       return await fn(...args);
     } catch (error) {
+      logger.errorLocal(`[ipc] ${channel} failed`, error);
       track('ipc_handler_error', {
         channel,
         message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack?.slice(0, 4000) : undefined,
       });
       void flushEvents();
       throw error;
@@ -431,8 +433,12 @@ export async function registerIpcHandlers(ctx: HandlerContext): Promise<void> {
       // failing with 0x36B1 "side-by-side configuration is incorrect"). Nothing Talysman can
       // repair, but the click must not just silently do nothing: hand the person the link.
       const message = error instanceof Error ? error.message : String(error);
-      logger.warn('[openExternal] could not open link', message);
-      track('main_process_error', { message: `openExternal failed: ${message}`.slice(0, 2000), fatal: false });
+      logger.errorLocal('[openExternal] could not open link', message);
+      track('main_process_error', {
+        context: 'openExternal',
+        message: `openExternal failed: ${message}`.slice(0, 2000),
+        fatal: false,
+      });
       void flushEvents();
       const { response } = await dialog.showMessageBox({
         type: 'warning',

@@ -19,6 +19,7 @@ import { logger } from './logging.js';
 import type { ServiceConnection } from './service/connection.js';
 import { effectiveSmartFiltering, resolveAiModeEnabled } from './aiModePolicy.js';
 import { isAiConnectionHealthy, testAiConnection } from './aiConnection.js';
+import { isMissingFileError } from './errorUtils.js';
 
 const STORE_FILE = 'ai-mode.json';
 
@@ -36,8 +37,9 @@ async function readStored(): Promise<boolean | undefined> {
   try {
     const parsed = JSON.parse(await readFile(await pathFor(), 'utf8')) as { enabled?: unknown };
     return typeof parsed.enabled === 'boolean' ? parsed.enabled : undefined;
-  } catch {
-    // Missing or unreadable: no choice made yet.
+  } catch (error) {
+    // Missing: no choice made yet. Unreadable: the user's choice was lost — report it.
+    if (!isMissingFileError(error)) logger.error('[aiMode] setting unreadable; treating as unset', error);
     return undefined;
   }
 }
@@ -46,7 +48,7 @@ async function persist(enabled: boolean): Promise<void> {
   try {
     await writeFile(await pathFor(), JSON.stringify({ enabled }), { mode: 0o600 });
   } catch (error) {
-    logger.warn('[aiMode] could not persist setting', error);
+    logger.error('[aiMode] could not persist setting', error);
   }
 }
 

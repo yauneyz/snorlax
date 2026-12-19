@@ -2,6 +2,8 @@ import { app, safeStorage } from 'electron';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from './config.js';
+import { isMissingFileError } from './errorUtils.js';
+import { logger } from './logging.js';
 
 /** Matches ~/nixos-config/modules/home/scripts/llm-serve.toml defaults. */
 const LOCAL_ENDPOINT = 'http://127.0.0.1:11434/v1/chat/completions';
@@ -107,7 +109,8 @@ async function load(): Promise<AiConnection | null> {
       apiKey: secrets?.apiKey ?? '',
       headers: secrets?.headers ?? {},
     };
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[aiConnection] saved connection unreadable; using default', error);
     connection = config.isLocalRelease
       ? { endpoint: LOCAL_ENDPOINT, model: 'auto', apiKey: '', headers: {} }
       : null;

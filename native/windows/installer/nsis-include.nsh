@@ -105,5 +105,12 @@
   ; baked into the Electron bundle at build time, not exported to the uninstaller), so the
   ; production URL is hardcoded — packaged public builds always point at production. Runs
   ; without checking its exit code: this must never block or fail the uninstall.
-  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "try { $$p = Join-Path $$env:APPDATA \"Talysman\\device-id.json\"; if (Test-Path $$p) { $$j = Get-Content $$p -Raw | ConvertFrom-Json; $$days = 0; if ($$j.installedAt) { $$days = [int]((Get-Date).ToUniversalTime() - [DateTime]::Parse($$j.installedAt).ToUniversalTime()).TotalDays }; $$body = @{ event=\"app_uninstalled\"; source=\"desktop\"; device_id=$$j.deviceId; occurred_at=(Get-Date).ToUniversalTime().ToString(\"o\"); platform=\"win\"; props=@{ platform=\"win\"; days_installed=$$days } } | ConvertTo-Json -Compress; Invoke-WebRequest -Uri \"https://www.talysman.app/api/analytics/track\" -Method Post -ContentType \"application/json\" -Body $$body -TimeoutSec 3 | Out-Null } } catch {}"'
+  ;
+  ; electron-builder runs this macro on every *update* too (the old version's uninstaller runs
+  ; with --updated before the new one installs), which made each Windows auto-update report as
+  ; an uninstall. Updates are reported by the app itself (app_updated on first launch of the new
+  ; version). ${VERSION} here is the version being removed, so uninstalls attribute to a release.
+  ${ifNot} ${isUpdated}
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "try { $$p = Join-Path $$env:APPDATA \"Talysman\\device-id.json\"; if (Test-Path $$p) { $$j = Get-Content $$p -Raw | ConvertFrom-Json; $$days = 0; if ($$j.installedAt) { $$days = [int]((Get-Date).ToUniversalTime() - [DateTime]::Parse($$j.installedAt).ToUniversalTime()).TotalDays }; $$body = @{ event=\"app_uninstalled\"; source=\"desktop\"; device_id=$$j.deviceId; occurred_at=(Get-Date).ToUniversalTime().ToString(\"o\"); platform=\"win\"; app_version=\"${VERSION}\"; props=@{ platform=\"win\"; days_installed=$$days } } | ConvertTo-Json -Compress; Invoke-WebRequest -Uri \"https://www.talysman.app/api/analytics/track\" -Method Post -ContentType \"application/json\" -Body $$body -TimeoutSec 3 | Out-Null } } catch {}"'
+  ${endIf}
 !macroend

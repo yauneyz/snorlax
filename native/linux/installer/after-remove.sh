@@ -59,6 +59,15 @@ iso_format=$(printf '+\045Y-\045m-\045dT\045H:\045M:\045S.000Z')
     device_id=$(grep -o '"deviceId"[[:space:]]*:[[:space:]]*"[^"]*"' "$device_id_file" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true)
     installed_at=$(grep -o '"installedAt"[[:space:]]*:[[:space:]]*"[^"]*"' "$device_id_file" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true)
     [ -n "${device_id:-}" ] || continue
+    # The app records the last version it ran in telemetry.json beside device-id.json, so the
+    # uninstall attributes to a release. Absent on installs that predate that field.
+    telemetry_file="$(dirname "$device_id_file")/telemetry.json"
+    app_version=""
+    if [ -f "$telemetry_file" ]; then
+      app_version=$(grep -o '"lastAppVersion"[[:space:]]*:[[:space:]]*"[^"]*"' "$telemetry_file" | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' || true)
+    fi
+    version_field=""
+    if [ -n "$app_version" ]; then version_field=",\"app_version\":\"$app_version\""; fi
 
     days_installed=""
     if [ -n "${installed_at:-}" ] && command -v date >/dev/null 2>&1; then
@@ -71,7 +80,7 @@ iso_format=$(printf '+\045Y-\045m-\045dT\045H:\045M:\045S.000Z')
 
     if command -v curl >/dev/null 2>&1; then
       occurred_at=$(date -u "$iso_format" 2>/dev/null || echo "")
-      body="{\"event\":\"app_uninstalled\",\"source\":\"desktop\",\"device_id\":\"$device_id\",\"occurred_at\":\"$occurred_at\",\"platform\":\"linux\",\"props\":{\"platform\":\"linux\",\"days_installed\":${days_installed:-0}}}"
+      body="{\"event\":\"app_uninstalled\",\"source\":\"desktop\",\"device_id\":\"$device_id\",\"occurred_at\":\"$occurred_at\",\"platform\":\"linux\"$version_field,\"props\":{\"platform\":\"linux\",\"days_installed\":${days_installed:-0}}}"
       curl -fsS -m 3 -X POST -H 'Content-Type: application/json' -d "$body" \
         https://www.talysman.app/api/analytics/track >/dev/null 2>&1 || true
     fi

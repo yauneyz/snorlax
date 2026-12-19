@@ -55,6 +55,9 @@ export class PipeServiceConnection implements ServiceConnection {
   private closed = false;
   private connectWaiters: Array<() => void> = [];
   private stuckTimer: NodeJS.Timeout | null = null;
+  /** When the last live connection dropped; cleared once a reconnect is reported. */
+  private disconnectedAt: number | null = null;
+  private connectedAt: number | null = null;
 
   constructor(private readonly pipePath: string) {}
 
@@ -102,8 +105,15 @@ export class PipeServiceConnection implements ServiceConnection {
         return;
       }
       this.connected = true;
+      this.connectedAt = Date.now();
       this.clearStuckTimer();
       logger.info(`[service] connected to ${this.pipePath}`);
+      if (this.disconnectedAt !== null) {
+        // Pairs with service_disconnected: a short gap is a service restart (updates), a long
+        // one is protection that was actually down.
+        track('service_reconnected', { downtime_ms: Date.now() - this.disconnectedAt });
+        this.disconnectedAt = null;
+      }
       this.connectWaiters.forEach((w) => w());
       this.connectWaiters = [];
 
@@ -115,7 +125,7 @@ export class PipeServiceConnection implements ServiceConnection {
           this.listeners.get('stateChanged')?.forEach((cb) => cb({ state }));
         })
         .catch((e: Error) => {
-          logger.warn(`[service] state reconciliation failed: ${e.message}`);
+          logger.error('[service] state reconciliation failed', e);
         });
     });
 
@@ -130,8 +140,9 @@ export class PipeServiceConnection implements ServiceConnection {
         if (!line) continue;
         try {
           this.dispatch(JSON.parse(line));
-        } catch {
-          logger.warn(`[service] bad line: ${line}`);
+        } catch (error) {
+          // Either the line isn't JSON or a listener threw while handling it.
+          logger.error(`[service] could not handle message from service: ${line.slice(0, 500)}`, error);
         }
       }
     });
@@ -147,7 +158,11 @@ export class PipeServiceConnection implements ServiceConnection {
       // Windows can signal EOF without an error. Record once, excluding failed
       // initial attempts and deliberate close() calls (which detach the socket).
       if (this.connected) {
-        track('service_disconnected', { message: (disconnectReason ?? 'Service closed the connection.').slice(0, 2000) });
+        this.disconnectedAt = Date.now();
+        track('service_disconnected', {
+          message: (disconnectReason ?? 'Service closed the connection.').slice(0, 2000),
+          connected_for_s: this.connectedAt === null ? undefined : Math.round((Date.now() - this.connectedAt) / 1000),
+        });
         void flushEvents();
       }
       this.connected = false;

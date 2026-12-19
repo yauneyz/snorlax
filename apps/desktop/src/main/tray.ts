@@ -85,7 +85,7 @@ export function createTray(service: ServiceConnection, mock?: MockServiceConnect
       applyEnabled(state.settings.trayIconEnabled);
       applyBlocking(state.focusActive);
     })
-    .catch((error: Error) => logger.warn(`[tray] initial state fetch failed: ${error.message}`));
+    .catch((error: Error) => logger.error('[tray] initial state fetch failed', error));
 
   if (mock && config.isDev) logger.debug('[tray] dev mode: simulated-key toggle available');
 }

@@ -31,6 +31,7 @@ import {
 } from './localEntitlement.js';
 import { entitlementForOfflineUse } from './offlineEntitlement.js';
 import { getAccessToken } from './supabase.js';
+import { isMissingFileError, isNetworkError } from '../errorUtils.js';
 
 const DEFAULT_DEV_PLAN: SubscriptionPlan = 'pro';
 const DEV_ENTITLEMENT_FILE = 'dev-entitlement.json';
@@ -80,7 +81,8 @@ async function loadDevEntitlement(): Promise<Entitlement> {
     cachedDevEntitlement = isSubscriptionPlan(parsed.plan)
       ? entitlementForPlan(parsed.plan, 'dev-override')
       : entitlementForPlan(DEFAULT_DEV_PLAN, 'dev-override');
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[entitlement] dev override unreadable; using default plan', error);
     cachedDevEntitlement = entitlementForPlan(DEFAULT_DEV_PLAN, 'dev-override');
   }
   return cachedDevEntitlement;
@@ -103,7 +105,8 @@ async function readCache(): Promise<Entitlement | undefined> {
   try {
     const raw = await readFile(await userDataFile(ENTITLEMENT_CACHE_FILE), 'utf8');
     return entitlementSchema.parse(JSON.parse(raw));
-  } catch {
+  } catch (error) {
+    if (!isMissingFileError(error)) logger.error('[entitlement] cached entitlement unreadable', error);
     return undefined;
   }
 }
@@ -116,7 +119,7 @@ async function writeCache(entitlement: Entitlement): Promise<void> {
       'utf8',
     );
   } catch (e) {
-    logger.warn('[entitlement] failed to persist cache', (e as Error).message);
+    logger.error('[entitlement] failed to persist cache', e);
   }
 }
 
@@ -157,7 +160,8 @@ async function loadLocalEntitlement(): Promise<Entitlement | undefined> {
     let raw: string;
     try {
       raw = await readFile(file, 'utf8');
-    } catch {
+    } catch (error) {
+      if (!isMissingFileError(error)) logger.error(`[entitlement] cannot read local entitlement ${file}`, error);
       continue;
     }
 
@@ -166,7 +170,7 @@ async function loadLocalEntitlement(): Promise<Entitlement | undefined> {
     });
     if (result.ok) return result.entitlement;
 
-    logger.warn(`[entitlement] ignoring invalid local entitlement ${file}: ${result.reason}`);
+    logger.error(`[entitlement] ignoring invalid local entitlement ${file}: ${result.reason}`);
   }
 
   return undefined;
@@ -206,7 +210,10 @@ export function watchForUpgrade(onUpgraded: () => Promise<void> | void): void {
     checking = true;
     try {
       invalidateEntitlementCache();
-      const entitlement = await getEntitlement().catch(() => undefined);
+      const entitlement = await getEntitlement().catch((error: unknown) => {
+        logger.error('[entitlement] purchase watch could not refresh entitlement', error);
+        return undefined;
+      });
       const upgraded = entitlement?.plan === 'pro';
       if (upgraded || Date.now() > upgradeWatch.until) {
         clearInterval(upgradeWatch.timer);
@@ -236,6 +243,8 @@ async function loadEntitlement(): Promise<Entitlement> {
     await writeCache(entitlement);
     return entitlement;
   } catch (e) {
+    // Offline is expected; the server failing or answering garbage is not.
+    if (!isNetworkError(e)) logger.error('[entitlement] server entitlement request failed', e);
     const cached = await readCache();
     const offlineEntitlement = cached ? entitlementForOfflineUse(cached) : undefined;
     if (offlineEntitlement) {

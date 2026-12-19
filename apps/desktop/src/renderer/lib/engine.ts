@@ -58,7 +58,12 @@ export async function armingOf(command: Command): Promise<string[]> {
   try {
     const result = await request('applyCommand', { command, dryRun: true });
     return result.arming ?? [];
-  } catch {
+  } catch (error) {
+    // BAD_REQUEST is an older service that doesn't support dry runs — expected, not a fault.
+    if ((error as BridgeError).code !== ErrorCode.BAD_REQUEST) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      void window.api.reportRendererError(`applyCommand dry run failed: ${err.message}`, err.stack);
+    }
     return [];
   }
 }
@@ -115,7 +120,11 @@ export async function runCommand(command: Command): Promise<void> {
   } catch (e) {
     const code = (e as BridgeError).code;
     if (code === ErrorCode.KEY_REQUIRED || code === ErrorCode.LOCKED) {
-      const gate = await gateOf(command).catch(() => undefined);
+      const gate = await gateOf(command).catch((gateError: unknown) => {
+        const err = gateError instanceof Error ? gateError : new Error(String(gateError));
+        void window.api.reportRendererError(`gate lookup failed: ${err.message}`, err.stack);
+        return undefined;
+      });
       const streak = useFocusStore.getState().engine.streak.currentDays;
       if (gate && gate.kind !== 'free') throw bridgeError(code, gateMessage(gate, streak));
     }
