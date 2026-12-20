@@ -11,7 +11,7 @@ import {
   readJsonBody,
   visitorDimensions,
 } from "@/server/analytics/ingest";
-import { track } from "@/server/analytics/track";
+import { persistEvent, track } from "@/server/analytics/track";
 
 export const runtime = "nodejs";
 
@@ -55,7 +55,8 @@ export async function POST(request: NextRequest) {
     ua_class:
       botIdResult?.isBot || classifyUserAgent(userAgent) === "bot" ? "bot" : "human",
   };
-  await track({
+  const write = parsed.data.event === "focus_session_completed" ? persistEvent : track;
+  const accepted = await write({
     event: parsed.data.event,
     source: parsed.data.source,
     anonId: parseAnonId(request.cookies.get(ANALYTICS_ANON_COOKIE)?.value),
@@ -68,5 +69,6 @@ export async function POST(request: NextRequest) {
     props,
     idempotencyKey: parsed.data.idempotencyKey,
   });
+  if (accepted === false) return new NextResponse(null, { status: 503 });
   return new NextResponse(null, { status: 202 });
 }

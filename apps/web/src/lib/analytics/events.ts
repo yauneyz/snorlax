@@ -23,6 +23,12 @@ export const ANALYTICS_EVENT_NAMES = [
 
   // --- Desktop -------------------------------------------------------------
   "app_installed",
+  "service_install_cancelled",
+  "bootstrap_succeeded",
+  "notification_fallback",
+  "notification_fallback_result",
+  "service_unavailable",
+
   "service_install_started",
   "service_installed",
   "service_install_failed",
@@ -121,6 +127,16 @@ export const ANALYTICS_EVENT_PROPS = {
   blog_cta_clicked: z.object({
     slug: z.string().regex(/^[a-z0-9-]{1,128}$/),
   }),
+  service_install_cancelled: z.object({
+    platform: analyticsPlatform, phase: z.enum(["setup", "repair", "upgrade"]), reason: z.literal("user_cancelled"),
+  }),
+  notification_fallback: z.object({
+    incident_id: z.string().uuid(), reason: z.enum(["settings_blocked", "unsupported", "native_failed"]),
+  }),
+  notification_fallback_result: z.object({
+    incident_id: z.string().uuid(), action: z.enum(["open", "dismiss"]),
+  }),
+  service_unavailable: z.object({ incident_id: z.string().uuid(), message: z.string().max(2000) }),
   service_install_failed: z.object({
     platform: analyticsPlatform,
     // Older Windows clients send the entire PowerShell error (264+ characters).
@@ -177,8 +193,8 @@ export const ANALYTICS_EVENT_PROPS = {
   onboarding_step_viewed: z.object({ step: z.number().int().min(0).max(64) }),
   focus_session_completed: z.object({
     duration_s: z.number().int().min(0).max(86_400),
-    source: z.enum(["user", "schedule", "boot"]),
-    ended_by: z.enum(["completed", "key", "recovery", "shutdown"]),
+    source: z.enum(["user", "schedule", "boot"]).optional(),
+    ended_by: z.enum(["completed", "key", "recovery", "shutdown"]).optional(),
     // Capped at the first 3 per device; beyond that, tier 2 rollups carry the signal.
     session_index: z.number().int().min(1).max(3),
   }),
@@ -248,14 +264,14 @@ export const ONCE_PER_PERSON_EVENTS = new Set<AnalyticsEventName>([
 ]);
 
 /**
- * Every event that represents a real error a user hit — install-blocking or not. Drives both
- * the real-time push alert (server/analytics/track.ts, throttled per device+message so a
- * crash loop can't spam the phone) and the full-text errors feed
- * (server/analytics/queries/errors.ts, GET /api/analytics/errors) — one source of truth so
- * the two never drift.
+ * Desktop incidents shown in Insights. Push notifications use the subset that needs
+ * attention, allowing informational cancellations and short reconnects to stay quiet.
  */
 export const USER_FACING_ERROR_EVENTS = new Set<AnalyticsEventName>([
   "bootstrap_failed",
+  "notification_fallback",
+  "service_unavailable",
+  "service_install_cancelled",
   "service_install_failed",
   "window_load_failed",
   "main_process_error",

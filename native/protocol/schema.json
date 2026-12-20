@@ -132,7 +132,10 @@
       "params": null,
       "result": {
         "version": "string",
-        "protocolVersion": "number"
+        "protocolVersion": "number",
+        "instanceId": "string?",
+        "uptimeS": "number?",
+        "previousUnclean": "boolean?"
       }
     },
     "getKeyPresence": {
@@ -411,7 +414,8 @@
     },
     "focusChanged": {
       "active": "boolean",
-      "source": "FocusSource"
+      "source": "FocusSource",
+      "endedBy": "string?"
     },
     "policyChanged": {
       "policy": "Policy"

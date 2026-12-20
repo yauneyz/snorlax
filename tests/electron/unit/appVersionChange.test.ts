@@ -62,7 +62,7 @@ it("reports a pre-tracking install's first launch as an update from 'unknown'", 
   const analytics = await freshModule();
   await analytics.trackAppVersionChange();
   const events = await queuedEvents(analytics);
-  expect(events.map((e) => e.props)).toEqual([{ from_version: 'unknown', to_version: '0.16.0' }]);
+  expect(events.map((e) => e.props)).toMatchObject([{ from_version: 'unknown', to_version: '0.16.0' }]);
 });
 
 it('scrubs account names out of queued props', async () => {
@@ -70,4 +70,51 @@ it('scrubs account names out of queued props', async () => {
   analytics.track('main_process_error', { message: "failed at '/home/zac/.config/Talysman/x'" });
   const events = await queuedEvents(analytics);
   expect(events.at(-1)!.props.message).toBe("failed at '~/.config/Talysman/x'");
+});
+
+it('reserves queued focus slots, retries transient failures and persists only acknowledged slots', async () => {
+  const { parseEventProps } = await import('../../../apps/web/src/lib/analytics/events.js');
+  const analytics = await freshModule();
+  const legacy = { session_index: 1, duration_s: 45 };
+  expect(parseEventProps('focus_session_completed', legacy).ok).toBe(true);
+  files.set('/data/telemetry.json', JSON.stringify({ focusSessionsTracked: 3 }));
+  const on = vi.fn();
+  const fetchMock = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    analytics.initAnalytics({ on, request: async () => ({ transitions: [], latestSeq: 0 }) } as never);
+    await queuedEvents(analytics);
+    const focus = on.mock.calls.find(([name]) => name === 'focusChanged')![1];
+    for (let i = 0; i < 4; i++) {
+      focus({ active: true, source: 'schedule' });
+      focus({ active: false, source: 'schedule', endedBy: 'key' });
+    }
+    const events = await queuedEvents(analytics);
+    expect(events.map(e => e.props.session_index)).toEqual([1, 2, 3]);
+    for (const e of events) {
+      expect(e.props).toMatchObject({ source: 'schedule', ended_by: 'key' });
+      expect(parseEventProps('focus_session_completed', e.props).ok).toBe(true);
+    }
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await analytics.flushEvents();
+    expect(await queuedEvents(analytics)).toHaveLength(3);
+    await analytics.flushEvents();
+    expect(await queuedEvents(analytics)).toHaveLength(0);
+    expect(JSON.parse(files.get('/data/telemetry.json')!).acceptedFocusSlots).toEqual([1, 2, 3]);
+    expect(Object.values(JSON.parse(files.get('/data/usage-daily.json')!))[0]).toMatchObject({ sessions_aborted: 4 });
+  } finally {
+    analytics.stopAnalytics();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps only bounded event names and build context in the diagnostic history', async () => {
+  const analytics = await freshModule();
+  for (let i = 0; i < 30; i++) analytics.track('schedule_edited', { private: 'private schedule' });
+  analytics.track('main_process_error', { message: 'example', stack: 'あ'.repeat(4000) });
+  const event = (await queuedEvents(analytics)).at(-1)!;
+  expect(event.props).toMatchObject({ build_commit: expect.any(String), incident_id: expect.any(String) });
+  expect(event.props.breadcrumbs).toHaveLength(20);
+  expect(JSON.stringify(event)).not.toContain('private schedule');
+  expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(8192);
 });

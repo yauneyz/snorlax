@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { app, dialog } from 'electron';
-import { CONTACT_SUPPORT, PROTOCOL_VERSION } from '@talysman/shared';
+import { PROTOCOL_VERSION } from '@talysman/shared';
 import { logger } from '../logging.js';
 import { analyticsPlatform, track } from '../analytics.js';
 import type { ServiceConnection } from './connection.js';
@@ -65,7 +65,7 @@ export async function runElevatedServiceCommand(subcommand: 'install' | 'uninsta
         { windowsHide: true },
       );
     } catch (error) {
-      logger.error('[installer] Windows service command failed', error);
+      logger.errorLocal('[installer] Windows service command failed', error);
       throw windowsServiceError(error);
     }
     return;
@@ -209,25 +209,36 @@ export async function ensureServiceCurrent(service: ServiceConnection): Promise<
   logger.warn(
     `[installer] service ${running.version}/protocol-${running.protocolVersion} differs from app ${expectedVersion}/protocol-${PROTOCOL_VERSION}; repairing`,
   );
-  track('service_install_started', { platform: analyticsPlatform(), phase: 'upgrade' });
-  try {
+  await upgradeWithApproval(async () => {
     await runElevatedServiceCommand('install');
     await waitForServiceVersion(service, expectedVersion);
-    logger.info(`[installer] service upgraded successfully to ${expectedVersion}`);
-    track('service_installed', { platform: analyticsPlatform() });
-  } catch (error) {
-    logger.error('[installer] service upgrade failed', error);
-    trackInstallFailure('upgrade', error);
-    await dialog.showMessageBox({
-      type: 'error',
-      title: 'Talysman service update failed',
-      message: 'The app updated, but its enforcement service could not be restarted.',
-      detail: `${error instanceof Error ? error.message : String(error)}\n\nRestart Talysman and approve the administrator prompt to retry. ${CONTACT_SUPPORT}`,
-      buttons: ['OK'],
-      noLink: true,
-    });
-    // Do not continue booting against the stale daemon. Protocol-v4 changed the authoritative
-    // policy shape; carrying on would turn a visible repair failure into undefined enforcement.
-    throw error;
+  });
+}
+
+export async function upgradeWithApproval(install: () => Promise<void>): Promise<void> {
+  const phase = 'upgrade';
+  const platform = analyticsPlatform();
+  for (;;) {
+    track('service_install_started', { platform, phase });
+    try {
+      await install();
+      track('service_installed', { platform, phase });
+      return;
+    } catch (error) {
+      if (!isElevationCancelled(error)) {
+        trackInstallFailure(phase, error);
+        throw error; // Bootstrap owns the single failure dialog. Never run against a stale service.
+      }
+      track('service_install_cancelled', { platform, phase, reason: 'user_cancelled' });
+      const { response } = await dialog.showMessageBox({
+        type: 'warning',
+        title: 'Finish updating Talysman',
+        message: 'Talysman needs administrator approval to update its blocking service.',
+        detail: 'Approve the next system prompt to finish updating. If you quit, reopen Talysman to try again.',
+        buttons: ['Try Again', 'Quit'],
+        defaultId: 0, cancelId: 1, noLink: true,
+      });
+      if (response !== 0) throw new ServiceInstallDeclinedError();
+    }
   }
 }

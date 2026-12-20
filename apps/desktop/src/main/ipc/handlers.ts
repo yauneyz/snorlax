@@ -4,7 +4,7 @@
  * Phase 3.
  */
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import {
   ErrorCode,
   profileInput,
@@ -19,6 +19,7 @@ import {
 } from '@talysman/shared';
 import { policyUsesJudge, productFeaturesForEnvironment } from '@talysman/product';
 import { config } from '../config.js';
+import { notifyBrowserWatchdogKilled } from './watchdogNotification.js';
 import { logger } from '../logging.js';
 import { listInstalledApps } from '../appDiscovery.js';
 import { checkForAppUpdates } from '../updater.js';
@@ -122,72 +123,6 @@ const FORWARDED_EVENTS: EventName[] = [
   'browserWatchdogKilled',
   'extensionHeartbeat',
 ];
-
-const WATCHDOG_KILLED_DETAIL =
-  'The browser could not prove that the Talysman extension was active during locked Focus mode. ' +
-  'Enable or reinstall the extension, allow its permissions, and then reopen the browser. ' +
-  'If this browser does not support the extension, use a supported browser instead.';
-
-// Keep active notifications alive until the OS closes them so click handlers remain reliable.
-const activeWatchdogNotifications = new Set<Notification>();
-
-function showWatchdogKilledDialog(title: string): void {
-  void dialog
-    .showMessageBox({
-      type: 'warning',
-      title,
-      message: title,
-      detail: WATCHDOG_KILLED_DETAIL,
-      buttons: ['Open Talysman', 'Dismiss'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-    })
-    .then(({ response }) => {
-      if (response === 0) {
-        void import('../window.js').then(({ showMainWindow }) => showMainWindow());
-      }
-    });
-}
-
-/** Show the kill explanation in the logged-in desktop session, not the privileged service session. */
-function notifyBrowserWatchdogKilled(browser: string): void {
-  const title = `Talysman closed ${browser}`;
-
-  if (Notification.isSupported()) {
-    const notification = new Notification({
-      title,
-      body: WATCHDOG_KILLED_DETAIL,
-      urgency: 'critical',
-      timeoutType: 'never',
-      silent: false,
-    });
-    notification.on('click', () => {
-      void import('../window.js').then(({ showMainWindow }) => showMainWindow());
-    });
-    // Electron 42+ uses UNNotification on macOS, which rejects notifications from unsigned
-    // apps. Local mac builds are intentionally unsigned, so preserve the warning via a dialog.
-    notification.once('failed', (_event, error) => {
-      activeWatchdogNotifications.delete(notification);
-      logger.error('[notification] native watchdog alert failed; using dialog fallback', error);
-      showWatchdogKilledDialog(title);
-    });
-    notification.once('close', () => activeWatchdogNotifications.delete(notification));
-    activeWatchdogNotifications.add(notification);
-    try {
-      notification.show();
-    } catch (error) {
-      activeWatchdogNotifications.delete(notification);
-      logger.error('[notification] native watchdog alert threw; using dialog fallback', error);
-      showWatchdogKilledDialog(title);
-    }
-    return;
-  }
-
-  // Some minimal Linux desktops have no notification server. A native warning dialog is the
-  // fallback so the explanation is still visible rather than silently disappearing.
-  showWatchdogKilledDialog(title);
-}
 
 type IpcHandler = Parameters<typeof ipcMain.handle>[1];
 

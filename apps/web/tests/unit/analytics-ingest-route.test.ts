@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({
+  persistEvent: vi.fn(),
   track: vi.fn().mockResolvedValue(undefined),
   reportUsage: vi.fn().mockResolvedValue(undefined),
   reportActiveDay: vi.fn().mockResolvedValue(undefined),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/server/analytics/track", () => ({
+  persistEvent: mocks.persistEvent,
   track: mocks.track,
   reportUsage: mocks.reportUsage,
   reportActiveDay: mocks.reportActiveDay,
@@ -45,6 +47,13 @@ beforeEach(() => {
 });
 
 describe("POST /api/analytics/track", () => {
+  it("acknowledges legacy focus sessions only after storage", async () => {
+    const body = { event: "focus_session_completed", source: "desktop", device_id: deviceId,
+      props: { session_index: 1, duration_s: 60 } };
+    mocks.persistEvent.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    expect((await trackPost(request("/api/analytics/track", body))).status).toBe(503);
+    expect((await trackPost(request("/api/analytics/track", body))).status).toBe(202);
+  });
   it("rejects unknown event names and excessive props", async () => {
     const unknown = await trackPost(
       request("/api/analytics/track", { event: "made_up", source: "web" }),

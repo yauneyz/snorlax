@@ -207,7 +207,7 @@ export interface RequestMap {
   /** Removing a key is itself key-gated and may not remove the final paired key. */
   unpairKey: { params: { keyId: string }; result: Ok };
   getKeyPresence: { params: void; result: { present: boolean; keyId?: string } };
-  ping: { params: void; result: { version: string; protocolVersion: number } };
+  ping: { params: void; result: { version: string; protocolVersion: number; instanceId?: string; uptimeS?: number; previousUnclean?: boolean | null } };
 
   /**
    * Drain the exact-usage transition log newer than `afterSeq` (architecture §7/Phase 7).

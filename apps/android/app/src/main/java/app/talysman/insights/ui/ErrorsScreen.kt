@@ -60,7 +60,7 @@ fun ErrorsScreen(viewModel: ErrorsViewModel = viewModel()) {
                 ) { CircularProgressIndicator(color = TalysmanPalette.ForegroundStrong) }
 
                 errors.isEmpty() -> Column(Modifier.fillMaxWidth().padding(32.dp)) {
-                    Text("No install-blocking errors reported. Good sign.", color = TalysmanPalette.ForegroundMuted, fontSize = 13.sp)
+                    Text("No recent desktop incidents.", color = TalysmanPalette.ForegroundMuted, fontSize = 13.sp)
                 }
 
                 else -> LazyColumn(
@@ -68,8 +68,22 @@ fun ErrorsScreen(viewModel: ErrorsViewModel = viewModel()) {
                     contentPadding = listPadding(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(errors, key = { "${it.deviceId}:${it.event}:${it.occurredAt}" }) { report ->
-                        ErrorCard(report)
+                    val groups = errors.groupBy {
+                        val status = if (it.recovery == null) "Recovery unknown" else "Recovery observed"
+                        "${it.severity ?: "error"} · ${it.issue ?: it.event} · $status"
+                    }
+                    items(groups.entries.toList(), key = { it.key }) { (label, reports) ->
+                        var open by remember { mutableStateOf(false) }
+                        val devices = reports.mapNotNull { it.deviceId }.distinct().size
+                        val incidents = reports.distinctBy { it.deviceId to (it.incidentId ?: it.occurredAt) }.size
+                        Column(Modifier.fillMaxWidth().padding(6.dp)) {
+                            Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(8.dp)) {
+                                Text(label, color = TalysmanPalette.ForegroundStrong, fontWeight = FontWeight.Bold)
+                                Text("$devices known devices · $incidents incidents · ${reports.size} reports",
+                                    color = TalysmanPalette.ForegroundMuted, fontSize = 12.sp)
+                            }
+                            if (open) reports.forEach { ErrorCard(it) }
+                        }
                     }
                 }
             }
@@ -108,6 +122,12 @@ private fun ErrorCard(report: ErrorReport) {
                 fontSize = 13.sp,
                 maxLines = if (expanded) Int.MAX_VALUE else 3,
             )
+        }
+        report.recovery?.let { Text(it, color = TalysmanPalette.ForegroundMuted, fontSize = 12.sp) }
+        if (expanded && !report.diagnostics.isNullOrBlank()) {
+            SelectionContainer {
+                Text(report.diagnostics, color = TalysmanPalette.ForegroundMuted, fontSize = 11.sp)
+            }
         }
         if (expanded && report.stack != null) {
             androidx.compose.foundation.layout.Spacer(Modifier.padding(top = 8.dp))

@@ -14,7 +14,7 @@
  * UI-only development and E2E tests opt into the mock explicitly.
  */
 
-import { app, dialog, shell } from 'electron';
+import { app, dialog, powerMonitor, shell } from 'electron';
 import { CONTACT_SUPPORT, DEEP_LINK_SCHEME, PROTOCOL_VERSION } from '@talysman/shared';
 import { productFeaturesForEnvironment } from '@talysman/product';
 import { config } from './config.js';
@@ -23,6 +23,7 @@ import {
   flushEvents,
   initAnalytics,
   recordAppOpen,
+  recordLifecycle,
   shutdownFlush,
   track,
   trackAppInstalledOnce,
@@ -168,6 +169,8 @@ function registerDeepLink(): void {
 async function bootstrap(): Promise<void> {
   // First thing, before anything that needs the daemon: if startup fails, these are how we can
   // still reach this person (see appMessages.ts).
+  powerMonitor.on('suspend', () => recordLifecycle('suspended'));
+  powerMonitor.on('resume', () => recordLifecycle('running'));
   void refreshAppMessages();
   await trackAppInstalledOnce();
   await trackAppVersionChange();
@@ -196,6 +199,8 @@ async function bootstrap(): Promise<void> {
   if (process.platform !== 'linux') createTray(service, mock);
   initUpdater();
   initAppMessages();
+  track('bootstrap_succeeded');
+  void flushEvents();
 
   // Cold start launched via a deep link (e.g. Windows protocol activation): the URL arrives
   // in argv rather than via the second-instance / open-url events.
@@ -221,7 +226,7 @@ if (!gotLock) {
 
   app.whenReady().then(bootstrap).catch(async (e) => {
     if (e instanceof ServiceInstallDeclinedError) {
-      // A choice, not a failure: service_install_failed (reason user_cancelled) already records it.
+      // A choice, not a failure: the installer already records it.
       logger.info('[main] quitting: service install declined');
       await shutdownFlush();
       app.quit();
@@ -229,7 +234,7 @@ if (!gotLock) {
     }
     logger.errorLocal('[main] bootstrap failed', e);
     const error = e instanceof Error ? e : new Error(String(e));
-    track('bootstrap_failed', { message: error.message, stack: error.stack?.slice(0, 4000) });
+    track('bootstrap_failed', { message: error.message.slice(0, 2000), stack: error.stack?.slice(0, 4000) });
     // Bounded best-effort flush so this event (and any app_installed/service_install_failed
     // queued earlier) still gets a delivery attempt even though bootstrap never reached
     // initAnalytics(). Shown alongside the flush: without a dialog the app just vanishes, and
@@ -271,6 +276,7 @@ if (!gotLock) {
     if (quitFlushed) return;
     e.preventDefault();
     quitFlushed = true;
+    recordLifecycle('quitting');
     void relinquishSmartFiltering()
       .then(() => shutdownFlush())
       .finally(() => app.quit());

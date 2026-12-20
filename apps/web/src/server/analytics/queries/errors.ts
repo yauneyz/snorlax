@@ -3,13 +3,14 @@ import { cache } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/database.types";
 import { config } from "@/lib/config";
+import { incident, recoveryEvents } from "@/lib/analytics/incidents";
 import { USER_FACING_ERROR_EVENTS } from "@/lib/analytics/events";
 import { audienceView, type AnalyticsAudience } from "@/server/analytics/audience";
 import type { AnalyticsTarget } from "@/server/analytics/db";
 import { queryError, withAnalyticsTarget } from "./helpers";
 import type { PanelData } from "./types";
 
-export interface ErrorReport {
+export interface ErrorReport extends Partial<ReturnType<typeof incident>> {
   event: string;
   platform: string | null;
   appVersion: string | null;
@@ -58,7 +59,9 @@ function toReport(
  * failures a `phase`; leading with those is what makes a wall of messages scannable.
  */
 function describeError(event: string, props: Record<string, unknown>): string {
-  const message = typeof props.message === "string" ? props.message : event;
+  const message = typeof props.message === "string" ? props.message :
+    typeof props.reason === "string" ? props.reason : event;
+  if (event.startsWith("service_install") && typeof props.phase === "string") return `${props.phase}: ${message}`;
   if (event === "update_failed" && typeof props.phase === "string") {
     const target = typeof props.to_version === "string" ? ` → ${props.to_version}` : "";
     return `update ${props.phase} failed${target}: ${message}`;
@@ -118,7 +121,21 @@ export const queryRecentErrorsFromDb = cache(
       const rows = data ?? [];
       const personIds = [...new Set(rows.flatMap((row) => (row.person_id ? [row.person_id] : [])))];
       const accounts = await loadAccounts(db, personIds);
-      return rows.map((row) => toReport(row, accounts));
+      const devices = [...new Set(rows.flatMap((r) => r.device_id ? [r.device_id] : []))];
+      if (!devices.length) return rows.map((row) => toReport(row, accounts));
+      const { data: recovered, error: recoveryError } = await db
+        .from(audienceView(audience, "analytics_events_resolved", "analytics_dev_events_resolved"))
+        .select("event, device_id, occurred_at, props")
+        .in("device_id", devices)
+        .in("event", recoveryEvents)
+        .gte("occurred_at", rows.map((row) => row.occurred_at!).sort()[0]!)
+        .order("occurred_at", { ascending: false })
+        .limit(1000);
+      if (recoveryError) throw queryError(recoveryError.message);
+      const successes = (recovered ?? []).reverse();
+      return rows.map((row) => ({
+        ...toReport(row, accounts), ...incident(row, successes, rows),
+      }));
     }),
 );
 

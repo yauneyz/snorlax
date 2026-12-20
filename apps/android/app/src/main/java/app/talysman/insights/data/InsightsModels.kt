@@ -242,6 +242,11 @@ data class PmfData(
 // Mirrors GET /api/analytics/errors (apps/web/src/app/api/analytics/errors/route.ts).
 @Serializable
 data class ErrorReport(
+    val issue: String? = null,
+    val severity: String? = null,
+    val incidentId: String? = null,
+    val recovery: String? = null,
+    val diagnostics: String? = null,
     val event: String,
     val platform: String? = null,
     val appVersion: String? = null,

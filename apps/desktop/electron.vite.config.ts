@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { defineConfig, loadEnv } from 'electron-vite';
 import react from '@vitejs/plugin-react';
@@ -43,6 +44,8 @@ export default defineConfig(({ mode }) => {
   };
 
   const define = {
+    __BUILD_COMMIT__: JSON.stringify(process.env.GITHUB_SHA ||
+      spawnSync('git', ['rev-parse', 'HEAD'], { cwd: __dirname, encoding: 'utf8' }).stdout?.trim() || 'unknown'),
     __APP_CONFIG__: JSON.stringify(appConfig),
   };
 

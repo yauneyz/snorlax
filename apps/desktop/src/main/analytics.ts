@@ -46,7 +46,8 @@ interface TelemetryState {
   lastExtensionConnectedDate?: string;
   /** Set only once the server has *accepted* app_installed — see trackAppInstalledOnce. */
   appInstalledReported?: boolean;
-  focusSessionsTracked?: number;
+  // Old clients advanced focusSessionsTracked even on 400. Only count acknowledged slots.
+  acceptedFocusSlots?: number[];
   drainUsageSupported?: boolean;
   lastUsageSeq?: number;
   /** UTC date (`YYYY-MM-DD`) of the last accepted DAU-UI ping — at most one per day. */
@@ -56,6 +57,8 @@ interface TelemetryState {
 }
 
 interface UsageDay {
+  sessions_completed?: number;
+  sessions_aborted?: number;
   app_opens: number;
   focus_seconds: number;
 }
@@ -65,6 +68,11 @@ interface UsageDay {
  * apps/web/src/lib/analytics/events.ts — desktop has no visibility into the web app's source.
  */
 export type DesktopAnalyticsEvent =
+  | 'service_install_cancelled'
+  | 'bootstrap_succeeded'
+  | 'notification_fallback'
+  | 'notification_fallback_result'
+  | 'service_unavailable'
   | 'account_created'
   | 'app_installed'
   | 'service_install_started'
@@ -131,7 +139,7 @@ async function loadTelemetry(): Promise<TelemetryState> {
     telemetryCache = {
       lastExtensionConnectedDate: parsed.lastExtensionConnectedDate,
       appInstalledReported: parsed.appInstalledReported ?? false,
-      focusSessionsTracked: parsed.focusSessionsTracked ?? 0,
+      acceptedFocusSlots: Array.isArray(parsed.acceptedFocusSlots) ? parsed.acceptedFocusSlots : [],
       lastUsageSeq: parsed.lastUsageSeq ?? 0,
       lastUiPingDate: parsed.lastUiPingDate,
       lastAppVersion: parsed.lastAppVersion,
@@ -139,7 +147,7 @@ async function loadTelemetry(): Promise<TelemetryState> {
     };
   } catch (error) {
     if (!isMissingFileError(error)) logger.error('[analytics] telemetry state unreadable; resetting it', error);
-    telemetryCache = { focusSessionsTracked: 0, lastUsageSeq: 0 };
+    telemetryCache = { acceptedFocusSlots: [], lastUsageSeq: 0 };
   }
   return telemetryCache;
 }
@@ -202,23 +210,82 @@ export function track(
   props?: Record<string, unknown>,
   occurredAt?: string,
 ): void {
-  void chain(async () => {
-    const { identity } = await loadDeviceIdentity();
-    const line = JSON.stringify({
-      event,
-      source: 'desktop',
-      device_id: identity.deviceId,
-      occurred_at: occurredAt ?? new Date().toISOString(),
-      app_version: app.getVersion(),
-      platform: analyticsPlatform(),
-      // Error messages and stacks carry file paths with the OS account name in them.
-      props: scrubProps(props ?? {}),
-    });
-    const queue = await loadQueue();
-    await saveQueue(appendCapped(queue, line));
-  }).catch((error: unknown) => {
-    logger.error(`[analytics] could not queue ${event}`, error);
+  const at = occurredAt ?? new Date().toISOString();
+  if (event === 'service_install_started') lifecycle = String(props?.phase ?? 'setup');
+  if (event === 'service_installed' || event === 'service_install_cancelled') lifecycle = 'startup';
+  if (event === 'bootstrap_succeeded') lifecycle = 'running';
+  const diagnostics = eventDiagnostics(event);
+  void chain(() => enqueue(event, { ...diagnostics, ...props }, at)).catch((error: unknown) => {
+    logger.errorLocal(`[analytics] could not queue ${event}`, error);
   });
+}
+
+async function enqueue(event: DesktopAnalyticsEvent, props: Record<string, unknown>, occurredAt: string) {
+  const { identity } = await loadDeviceIdentity();
+  const payload = {
+    event,
+    source: 'desktop',
+    device_id: identity.deviceId,
+    occurred_at: occurredAt,
+    app_version: app.getVersion(),
+    platform: analyticsPlatform(),
+    // Error messages and stacks carry file paths with the OS account name in them.
+    props: scrubProps(props),
+  };
+  // Keep diagnostics within the API's 8 KiB envelope even with escaped stacks.
+  let line = JSON.stringify(payload);
+  if (Buffer.byteLength(line) > 8192) {
+    delete payload.props.stack;
+    line = JSON.stringify(payload);
+  }
+  for (const key of ['breadcrumbs', 'message', 'reason']) {
+    if (Buffer.byteLength(line) <= 8192) break;
+    if (key === 'breadcrumbs') delete payload.props.breadcrumbs;
+    else if (typeof payload.props[key] === 'string') payload.props[key] = payload.props[key].slice(0, 800);
+    line = JSON.stringify(payload);
+  }
+  const queue = await loadQueue();
+  await saveQueue(appendCapped(queue, line));
+}
+
+declare const __BUILD_COMMIT__: string;
+const history: string[] = [];
+let lifecycle = 'startup';
+export function recordLifecycle(state: 'quitting' | 'suspended' | 'running') {
+  lifecycle = state;
+  history.push(`${Math.floor(process.uptime())}s ${state}`);
+  if (history.length > 20) history.shift();
+}
+const launchId = crypto.randomUUID();
+function eventDiagnostics(event: DesktopAnalyticsEvent) {
+  const failure = /error|failed|disconnected|cancelled|unavailable|^notification_fallback$/.test(event);
+  const props = {
+    build_commit: typeof __BUILD_COMMIT__ === 'string' ? __BUILD_COMMIT__ : 'unknown',
+    launch_id: launchId,
+    ...(failure ? {
+      incident_id: event === 'bootstrap_failed' || event === 'service_install_failed' ? launchId : crypto.randomUUID(),
+      app_uptime_s: Math.floor(process.uptime()),
+      lifecycle_state: lifecycle, os_version: os.release(), arch: process.arch, breadcrumbs: history.slice(),
+    } : {}),
+  };
+  // Names only. Never retain event payloads, URLs, paths or user input.
+  history.push(`${Math.floor(process.uptime())}s ${event}`);
+  if (history.length > 20) history.shift();
+  return props;
+}
+
+function focusSlot(line: string): number | undefined {
+  try {
+    const item = JSON.parse(line);
+    if (item.event === 'focus_session_completed') return item.props.session_index;
+  } catch { /* Corrupt rows are handled by the normal flush path. */ }
+  return undefined;
+}
+
+function nextFocusSlot(accepted: number[], queue: string[]) {
+  const taken = new Set([...accepted, ...queue.map(focusSlot)]);
+  for (let i = 1; i <= FOCUS_SESSION_LIFETIME_CAP; i++) if (!taken.has(i)) return i;
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,7 +305,7 @@ async function postTrackEvent(line: string): Promise<'sent' | 'retry' | 'drop'> 
       signal: AbortSignal.timeout(FLUSH_TIMEOUT_MS),
     });
     if (res.ok) return 'sent';
-    if (res.status >= 500) {
+    if (res.status >= 500 || res.status === 429 || res.status === 408) {
       logger.error(`[analytics] ingest API failed (HTTP ${res.status}); will retry`);
       return 'retry';
     }
@@ -272,6 +339,11 @@ export async function flushEvents(): Promise<void> {
       if (outcome === 'retry') break;
       if (outcome === 'sent' && line.includes('"app_installed"')) {
         await saveTelemetry({ ...(await loadTelemetry()), appInstalledReported: true });
+      }
+      const slot = focusSlot(line);
+      if (outcome === 'sent' && slot) {
+        const state = await loadTelemetry();
+        await saveTelemetry({ ...state, acceptedFocusSlots: [...new Set([...(state.acceptedFocusSlots ?? []), slot])] });
       }
       queue = queue.slice(1);
       processed += 1;
@@ -366,13 +438,17 @@ export function recordAppOpen(): void {
   });
 }
 
-function recordObservedFocusSeconds(seconds: number): void {
-  if (seconds <= 0) return;
+function recordObservedFocusSeconds(seconds: number, aborted: boolean): void {
+  const counter = aborted ? 'sessions_aborted' : 'sessions_completed';
   void chain(async () => {
     const usage = await loadUsage();
     const day = localDateString(new Date());
     const entry = usage[day] ?? { app_opens: 0, focus_seconds: 0 };
-    usage[day] = { ...entry, focus_seconds: entry.focus_seconds + Math.round(seconds) };
+    usage[day] = {
+      ...entry,
+      [counter]: (entry[counter] ?? 0) + 1,
+      focus_seconds: Math.min(86400, entry.focus_seconds + Math.max(0, Math.round(seconds))),
+    };
     await saveUsage(usage);
   });
 }
@@ -389,6 +465,8 @@ async function flushUsageObserved(deviceId: string): Promise<void> {
     tz_offset_minutes: tzOffsetMinutes,
     platform: analyticsPlatform(),
     app_opens: usage[local_date]!.app_opens,
+    sessions_aborted: usage[local_date]!.sessions_aborted,
+    sessions_completed: usage[local_date]!.sessions_completed,
     focus_seconds: usage[local_date]!.focus_seconds,
   }));
 
@@ -411,13 +489,13 @@ async function flushUsageExact(service: ServiceConnection, deviceId: string): Pr
     latestSeq = result.latestSeq;
   } catch (error) {
     if (isServiceError(error) && error.code === 'BAD_REQUEST') {
-      await saveTelemetry({ ...telemetry, drainUsageSupported: false });
+      await chain(async () => saveTelemetry({ ...(await loadTelemetry()), drainUsageSupported: false }));
       return flushUsageObserved(deviceId);
     }
     logger.error('[analytics] drainUsage failed; will retry next cycle', error);
     return;
   }
-  await saveTelemetry({ ...telemetry, drainUsageSupported: true });
+  await chain(async () => saveTelemetry({ ...(await loadTelemetry()), drainUsageSupported: true }));
 
   if (transitions.length === 0 && latestSeq === afterSeq) return;
 
@@ -436,11 +514,13 @@ async function flushUsageExact(service: ServiceConnection, deviceId: string): Pr
     app.getVersion(),
   ).map((row) => ({
     ...row,
+    sessions_aborted: observed[row.local_date]?.sessions_aborted,
+    sessions_completed: observed[row.local_date]?.sessions_completed,
     app_opens: row.app_opens || (observed[row.local_date]?.app_opens ?? 0),
   }));
   // Days the UI was opened but focus never toggled produce no transition rows at all.
   for (const [local_date, entry] of Object.entries(observed)) {
-    if (entry.app_opens === 0 || rows.some((row) => row.local_date === local_date)) continue;
+    if ((!entry.app_opens && !entry.sessions_completed && !entry.sessions_aborted) || rows.some((row) => row.local_date === local_date)) continue;
     rows.push({
       local_date,
       tz_offset_minutes: tzOffsetMinutes,
@@ -448,6 +528,8 @@ async function flushUsageExact(service: ServiceConnection, deviceId: string): Pr
       app_version: app.getVersion(),
       focus_seconds: 0,
       key_present_seconds: 0,
+      sessions_aborted: entry.sessions_aborted,
+      sessions_completed: entry.sessions_completed,
       app_opens: entry.app_opens,
     });
   }
@@ -547,7 +629,7 @@ export function initAnalytics(service: ServiceConnection): void {
   });
 
   let focusStartedAt: number | undefined;
-  service.on('focusChanged', ({ active }) => {
+  service.on('focusChanged', ({ active, source, endedBy }) => {
     if (active) {
       focusStartedAt = Date.now();
       return;
@@ -555,18 +637,18 @@ export function initAnalytics(service: ServiceConnection): void {
     if (focusStartedAt === undefined) return;
     const durationMs = Date.now() - focusStartedAt;
     focusStartedAt = undefined;
-    recordObservedFocusSeconds(durationMs / 1000);
+    recordObservedFocusSeconds(durationMs / 1000, endedBy === 'key' || endedBy === 'recovery');
 
     void chain(async () => {
       const telemetry = await loadTelemetry();
-      const count = telemetry.focusSessionsTracked ?? 0;
-      if (count >= FOCUS_SESSION_LIFETIME_CAP) return;
-      await saveTelemetry({ ...telemetry, focusSessionsTracked: count + 1 });
-      track('focus_session_completed', {
-        duration_s: Math.round(durationMs / 1000),
-        session_index: count + 1,
-      });
-    });
+      const slot = nextFocusSlot(telemetry.acceptedFocusSlots ?? [], await loadQueue());
+      if (!slot) return;
+      await enqueue('focus_session_completed', {
+        ...eventDiagnostics('focus_session_completed'),
+        duration_s: Math.min(86400, Math.max(0, Math.round(durationMs / 1000))),
+        source, ended_by: endedBy, session_index: slot,
+      }, new Date().toISOString());
+    }).catch((error) => logger.error('[analytics] focus queue failed', error));
   });
 }
 

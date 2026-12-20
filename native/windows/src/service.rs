@@ -50,6 +50,7 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
     let shared = Arc::new(EnforceShared::new(crate::model::Policy::default(), false));
 
     let core = Arc::new(Mutex::new(Core::new(state, store, shared.clone())));
+    core.lock().await.mark_started();
     core.lock().await.rearm_on_boot();
     enforce::resolve::seed_from_cache(&shared);
 
@@ -279,7 +280,10 @@ pub async fn serve(pipe_path: String, shutdown: watch::Receiver<bool>) {
     }
 
     tracing::info!("Talysman service running; IPC at {pipe_path}");
-    ipc::run_server(core, pipe_path, shutdown).await;
+    ipc::run_server(core.clone(), pipe_path, shutdown.clone()).await;
+    if *shutdown.borrow() {
+        core.lock().await.mark_stopped();
+    }
 
     // NOTE: we intentionally do NOT tear down enforcement on a clean stop — if focus is active,
     // blocking should persist (the SCM restarts us on kill). Focus-off or an authorized uninstall

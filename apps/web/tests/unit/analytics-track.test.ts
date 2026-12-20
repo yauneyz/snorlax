@@ -42,6 +42,7 @@ vi.mock("@/server/insights/push", () => ({ sendInsightsPush: mocks.sendInsightsP
 import {
   clampOccurredAt,
   deriveIdempotencyKey,
+  persistEvent,
   ingestAllowed,
   reportActiveDay,
   reportUsage,
@@ -119,6 +120,14 @@ describe("clampOccurredAt", () => {
 });
 
 describe("deriveIdempotencyKey", () => {
+  it("deduplicates focus milestones per device and slot and reports failed storage", async () => {
+    const event = { event: "focus_session_completed", source: "desktop", deviceId: "d1", props: { session_index: 2 } } as const;
+    expect(deriveIdempotencyKey(event)).toBe("focus_session_completed:d1:2");
+    mocks.eventUpsert.mockResolvedValueOnce({ data: null, error: { message: "offline" } });
+    expect(await persistEvent(event)).toBe(false);
+    mocks.eventUpsert.mockResolvedValueOnce({ data: [], error: null });
+    expect(await persistEvent(event)).toBe(true);
+  });
   const base = { event: "signed_in", source: "web" } as const;
 
   it("returns null for a repeatable event", () => {

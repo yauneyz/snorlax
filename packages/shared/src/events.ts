@@ -11,7 +11,7 @@ export interface EventMap {
   /** Complete authoritative snapshot after any persisted daemon state mutation. */
   stateChanged: { state: ServiceState };
   keyPresenceChanged: { present: boolean; keyId?: string };
-  focusChanged: { active: boolean; source: FocusSource };
+  focusChanged: { active: boolean; source: FocusSource; endedBy?: 'completed' | 'key' | 'recovery' | 'shutdown' };
   /** The enforced (merged, flat) policy changed, for whatever reason. */
   policyChanged: { policy: Policy };
   /** An "on at"/"off at" rule or one-shot event flipped a profile. */

@@ -140,6 +140,9 @@ export function clampOccurredAt(
  * only true for the Google flow.
  */
 export function deriveIdempotencyKey(input: TrackInput): string | null {
+  if (input.event === "focus_session_completed" && input.deviceId && typeof input.props?.session_index === "number") {
+    return `focus_session_completed:${input.deviceId}:${input.props.session_index}`;
+  }
   if (input.idempotencyKey) return input.idempotencyKey;
   if (!ONCE_PER_PERSON_EVENTS.has(input.event)) return null;
   // Prefer the most durable identifier available for the scope of "once".
@@ -250,10 +253,15 @@ export async function linkIdentifiers(input: {
  * Records one milestone event. Fire-and-forget: resolves even when the database is down.
  */
 export async function track(input: TrackInput): Promise<void> {
+  await persistEvent(input);
+}
+
+/** The desktop queue must keep an idempotent milestone until Postgres accepts it. */
+export async function persistEvent(input: TrackInput): Promise<boolean> {
   try {
     if (!ingestAllowed()) {
       noteSkip();
-      return;
+      return false;
     }
 
     const db = supabaseAdmin();
@@ -321,11 +329,16 @@ export async function track(input: TrackInput): Promise<void> {
       }
     }
 
-    if (USER_FACING_ERROR_EVENTS.has(input.event)) {
+    if (USER_FACING_ERROR_EVENTS.has(input.event) &&
+        !["notification_fallback", "service_install_cancelled"].includes(input.event) &&
+        !(input.event === "service_disconnected" && input.props?.incident_id) &&
+        !(input.event === "service_install_failed" && input.props?.reason === "user_cancelled")) {
       await alertOnUserFacingError(db, input);
     }
+    return true;
   } catch (err) {
     await captureException(err, { scope: "analytics.track", event: input.event });
+    return false;
   }
 }
 
@@ -404,8 +417,7 @@ async function pushMilestone(
 
 /**
  * Real-time push for any error a user hit (analytics-arch.md's install-health panel already
- * aggregates `service_install_failed` by reason; this covers every USER_FACING_ERROR_EVENTS
- * member with a live alert instead of a dashboard count). Throttled per device+*message*, not
+ * aggregates `service_install_failed` by reason; this covers the actionable subset of desktop incidents). Throttled per device+*message*, not
  * just device+event — "identical errors" means the same failure repeating (a crash loop),
  * which a plain event-name key would over-throttle: every distinct main_process_error, for
  * instance, would otherwise share one budget. Every occurrence still lands in
@@ -416,7 +428,9 @@ async function alertOnUserFacingError(
   input: TrackInput,
 ): Promise<void> {
   try {
-    const message = typeof input.props?.message === "string" ? input.props.message : input.event;
+    const field = typeof input.props?.reason === "string" ? "reason" : "message";
+    const detail = input.props?.[field];
+    const message = typeof detail === "string" ? detail : input.event;
 
     if (input.deviceId) {
       const since = new Date(Date.now() - ERROR_PUSH_THROTTLE_MS).toISOString();
@@ -425,7 +439,7 @@ async function alertOnUserFacingError(
         .select("id", { count: "exact", head: true })
         .eq("event", input.event)
         .eq("device_id", input.deviceId)
-        .eq("props->>message", message)
+        .eq(`props->>${field}`, message)
         .gte("received_at", since);
       if (error) throw new Error(`throttle check failed: ${error.message}`);
       if ((count ?? 0) > 1) return;

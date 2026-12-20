@@ -6,6 +6,7 @@
  * Node's `net.connect({ path })` works for Windows named pipes and Unix-domain sockets.
  */
 
+import { execFile } from 'node:child_process';
 import net from 'node:net';
 import {
   type EventMessage,
@@ -57,6 +58,12 @@ export class PipeServiceConnection implements ServiceConnection {
   private stuckTimer: NodeJS.Timeout | null = null;
   /** When the last live connection dropped; cleared once a reconnect is reported. */
   private disconnectedAt: number | null = null;
+  private incident?: string;
+  private attempts = 0;
+  private lastPing?: Result<'ping'>;
+  private lastPingAt?: number;
+  private focusActive?: boolean;
+  private outageTimer?: NodeJS.Timeout;
   private connectedAt: number | null = null;
 
   constructor(private readonly pipePath: string) {}
@@ -92,6 +99,7 @@ export class PipeServiceConnection implements ServiceConnection {
     // A socket object represents both an in-progress connect and a live connection. Keeping one
     // here prevents repeated connect() calls and reconnect timers from opening parallel pipes.
     if (this.closed || this.socket) return;
+    if (this.incident) this.attempts++;
     const socket = net.connect({ path: this.pipePath });
     this.socket = socket;
     let buffer = '';
@@ -108,12 +116,6 @@ export class PipeServiceConnection implements ServiceConnection {
       this.connectedAt = Date.now();
       this.clearStuckTimer();
       logger.info(`[service] connected to ${this.pipePath}`);
-      if (this.disconnectedAt !== null) {
-        // Pairs with service_disconnected: a short gap is a service restart (updates), a long
-        // one is protection that was actually down.
-        track('service_reconnected', { downtime_ms: Date.now() - this.disconnectedAt });
-        this.disconnectedAt = null;
-      }
       this.connectWaiters.forEach((w) => w());
       this.connectWaiters = [];
 
@@ -122,10 +124,15 @@ export class PipeServiceConnection implements ServiceConnection {
       // listeners are registered).
       void this.request('getState', undefined)
         .then((state) => {
+          this.focusActive = state.focusActive;
           this.listeners.get('stateChanged')?.forEach((cb) => cb({ state }));
         })
         .catch((e: Error) => {
           logger.error('[service] state reconciliation failed', e);
+        })
+        .finally(() => {
+          // A pipe opening alone does not establish that RPC is healthy.
+          if (this.incident && this.socket === socket) this.verifyRecovery(socket);
         });
     });
 
@@ -157,9 +164,26 @@ export class PipeServiceConnection implements ServiceConnection {
       if (this.socket !== socket) return;
       // Windows can signal EOF without an error. Record once, excluding failed
       // initial attempts and deliberate close() calls (which detach the socket).
-      if (this.connected) {
+      if (this.connected && !this.incident) {
         this.disconnectedAt = Date.now();
+        const incident_id = this.incident = crypto.randomUUID();
+        this.outageTimer = setTimeout(() => {
+          void managerStatus().then((service_manager_status) => {
+            if (this.incident !== incident_id) return;
+            track('service_unavailable', {
+              incident_id, service_manager_status, reconnect_attempts: this.attempts,
+              message: 'Service RPC unavailable for at least 30 seconds.',
+            });
+            void flushEvents();
+          });
+        }, 30_000);
+        this.outageTimer.unref();
         track('service_disconnected', {
+          incident_id, focus_active: this.focusActive, daemon_version: this.lastPing?.version,
+          daemon_instance_id: this.lastPing?.instanceId, protocol_version: this.lastPing?.protocolVersion,
+          previous_unclean: this.lastPing?.previousUnclean,
+          daemon_uptime_at_ping_s: this.lastPing?.uptimeS,
+          last_ping_age_ms: this.lastPingAt === undefined ? undefined : Date.now() - this.lastPingAt,
           message: (disconnectReason ?? 'Service closed the connection.').slice(0, 2000),
           connected_for_s: this.connectedAt === null ? undefined : Math.round((Date.now() - this.connectedAt) / 1000),
         });
@@ -194,6 +218,7 @@ export class PipeServiceConnection implements ServiceConnection {
       if (msg.ok) pending.resolve(msg.result);
       else pending.reject(makeError(msg.code, msg.message));
     } else if (msg.kind === 'event') {
+      if (msg.event === 'focusChanged') this.focusActive = (msg.payload as EventPayload<'focusChanged'>).active;
       this.listeners.get(msg.event)?.forEach((cb) => cb(msg.payload));
     }
   }
@@ -210,7 +235,12 @@ export class PipeServiceConnection implements ServiceConnection {
         if (!this.pending.delete(id)) return;
         reject(makeError('TIMEOUT', `Service request ${method} timed out.`));
       }, RPC_TIMEOUT_MS);
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timeout });
+      this.pending.set(id, {
+        resolve: (value) => {
+          if (method === 'ping' && value) this.onPing(value as Result<'ping'>);
+          resolve(value as Result<M>);
+        }, reject, timeout,
+      });
       socket.write(`${JSON.stringify(req)}\n`, (e) => {
         if (e) {
           const pending = this.pending.get(id);
@@ -230,7 +260,35 @@ export class PipeServiceConnection implements ServiceConnection {
     return () => set.delete(cb as Listener);
   }
 
+  private verifyRecovery(socket: net.Socket) {
+    void this.request('ping', undefined).catch(() => {
+      // A stalled pipe can remain open indefinitely. Resume the normal connection loop.
+      if (this.incident && this.socket === socket) socket.destroy();
+    });
+  }
+
+  private onPing(ping: Result<'ping'>) {
+    const now = Date.now();
+    if (this.incident && this.disconnectedAt !== null) {
+      clearTimeout(this.outageTimer);
+      track('service_reconnected', {
+        incident_id: this.incident, downtime_ms: Math.max(0, now - this.disconnectedAt),
+        reconnect_attempts: this.attempts, daemon_instance_id: ping.instanceId,
+        previous_unclean: ping.previousUnclean, daemon_version: ping.version, daemon_uptime_s: ping.uptimeS,
+      });
+      void flushEvents();
+      this.incident = undefined;
+      this.disconnectedAt = null;
+      this.attempts = 0;
+    }
+    this.lastPing = ping;
+    this.lastPingAt = now;
+  }
+
   close(): void {
+    clearTimeout(this.outageTimer);
+    this.incident = undefined;
+    this.disconnectedAt = null;
     this.closed = true;
     this.clearStuckTimer();
     if (this.reconnectTimer !== null) {
@@ -243,4 +301,16 @@ export class PipeServiceConnection implements ServiceConnection {
     this.socket = null;
     this.connected = false;
   }
+}
+
+// Only send a bounded status token. OS diagnostics may contain paths or account names.
+function managerStatus(): Promise<string> {
+  const [command, ...args] = process.platform === 'win32' ? ['sc.exe', 'query', 'TalysmanSvc'] :
+    process.platform === 'darwin' ? ['launchctl', 'print', 'system/app.talysman.svc'] :
+      ['systemctl', 'is-active', 'talysman.service'];
+  return new Promise((resolve) => {
+    execFile(command!, args, { timeout: 2500 }, (_, stdout) => {
+      resolve(stdout.match(/\b(running|stopped|inactive|failed|active|activating|paused|waiting)\b/i)?.[1]?.toLowerCase() ?? 'unknown');
+    });
+  });
 }

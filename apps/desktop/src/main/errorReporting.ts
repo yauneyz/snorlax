@@ -11,8 +11,8 @@
  *
  * Repeats: a failure inside a loop (a reconnect, a flush timer) could otherwise queue thousands
  * of identical events. The first MAX_REPORTS_PER_FINGERPRINT occurrences of each distinct
- * failure are sent individually; the rest are *counted*, not dropped, and sent as one summary
- * event at quit.
+ * failure are sent individually; the rest are *counted*, not dropped, and summarized every five minutes
+ * and at quit.
  */
 
 import { onBeforeShutdownFlush, track } from './analytics.js';
@@ -24,7 +24,7 @@ export { isMissingFileError, scrubProps, scrubUserPaths, toError } from './error
 export const MAX_REPORTS_PER_FINGERPRINT = 20;
 
 const occurrences = new Map<string, number>();
-const suppressed = new Map<string, { context: string; message: string; count: number }>();
+const suppressed = new Map<string, { context: string; message: string; count: number; first_at: string; last_at: string }>();
 
 /** Ids, counters and hex blobs vary per occurrence; they must not defeat the repeat cap. */
 function fingerprint(context: string, message: string): string {
@@ -42,7 +42,9 @@ export function reportError(context: string, error: unknown, extra: Record<strin
   const count = (occurrences.get(key) ?? 0) + 1;
   occurrences.set(key, count);
   if (count > MAX_REPORTS_PER_FINGERPRINT) {
-    const entry = suppressed.get(key) ?? { context, message, count: 0 };
+    const now = new Date().toISOString();
+    const entry = suppressed.get(key) ?? { context, message, count: 0, first_at: now, last_at: now };
+    entry.last_at = now;
     entry.count += 1;
     suppressed.set(key, entry);
     return;
@@ -57,15 +59,15 @@ export function reportError(context: string, error: unknown, extra: Record<strin
   });
 }
 
-/** Send one summary event per failure that went past the repeat cap. Called on quit. */
+/** Send one summary event per failure that went past the repeat cap. Counts cover just the latest interval. */
 export function reportSuppressedErrors(): void {
-  for (const { context, message, count } of suppressed.values()) {
+  for (const { context, message, count, first_at, last_at } of suppressed.values()) {
     track('main_process_error', {
       context: 'repeated_error',
-      message: `${context}: "${message.slice(0, 1500)}" repeated ${count} more time(s) this session after the first ${MAX_REPORTS_PER_FINGERPRINT}`,
+      message: `${context.slice(0, 200)}: "${message.slice(0, 1500)}" repeated ${count} more time(s) during this interval`,
       fatal: false,
       repeat_of: context.slice(0, 200),
-      suppressed_count: count,
+      suppressed_count: count, first_at, last_at,
     });
   }
   suppressed.clear();
@@ -103,7 +105,12 @@ function safeStringify(value: unknown): string {
 
 /** Route every `logger.error` to `reportError`. Call once, as early as possible in main. */
 export function installErrorReporting(): void {
-  onBeforeShutdownFlush(reportSuppressedErrors);
+  const timer = setInterval(reportSuppressedErrors, 5 * 60_000);
+  timer.unref();
+  onBeforeShutdownFlush(() => {
+    clearInterval(timer);
+    reportSuppressedErrors();
+  });
   setErrorReporter((args) => {
     const { context, error } = contextFromLogArgs(args);
     reportError(context, error);

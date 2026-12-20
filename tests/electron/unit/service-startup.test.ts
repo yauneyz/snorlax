@@ -49,12 +49,12 @@ describe('Windows service recovery', () => {
     await ready;
     pipe.close();
     expect(track).toHaveBeenCalledTimes(2);
-    expect(track).toHaveBeenNthCalledWith(1, 'service_disconnected', {
+    expect(track).toHaveBeenNthCalledWith(1, 'service_disconnected', expect.objectContaining({
       message: 'Service closed the connection.',
       connected_for_s: 0,
-    });
-    // The drop is paired with how long protection was actually down.
-    expect(track).toHaveBeenNthCalledWith(2, 'service_reconnected', { downtime_ms: 1500 });
+    }));
+    // The drop is paired with how long RPC was unavailable.
+    expect(track).toHaveBeenNthCalledWith(2, 'service_reconnected', expect.objectContaining({ downtime_ms: 1500 }));
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -88,11 +88,15 @@ describe('Windows service recovery', () => {
     sockets[0]!.emit('close');
     await vi.advanceTimersByTimeAsync(1500);
     sockets[1]!.emit('connect');
+    expect(track).toHaveBeenCalledTimes(1);
+    sockets[1]!.emit('data', '{"kind":"response","id":2,"ok":true,"result":{}}\n');
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[1]!.emit('data', '{"kind":"response","id":3,"ok":true,"result":{"instanceId":"new"}}\n');
     pipe.close();
     sockets[1]!.emit('close');
     expect(track).toHaveBeenCalledTimes(2);
-    expect(track).toHaveBeenNthCalledWith(1, 'service_disconnected', { message: 'broken pipe', connected_for_s: 0 });
-    expect(track).toHaveBeenNthCalledWith(2, 'service_reconnected', { downtime_ms: 1500 });
+    expect(track).toHaveBeenNthCalledWith(1, 'service_disconnected', expect.objectContaining({ message: 'broken pipe', connected_for_s: 0 }));
+    expect(track).toHaveBeenNthCalledWith(2, 'service_reconnected', expect.objectContaining({ downtime_ms: 1500 }));
   });
 
   it('accepts the legacy failure and preserves phase without allowing unbounded payloads', () => {

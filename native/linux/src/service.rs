@@ -35,6 +35,7 @@ pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
     let shared = Arc::new(EnforceShared::new(crate::model::Policy::default(), false));
 
     let core = Arc::new(Mutex::new(Core::new(state, store, shared.clone())));
+    core.lock().await.mark_started();
     core.lock().await.rearm_on_boot();
     // Seed the last resolver pass before the rule managers start, so a restart after a kill
     // re-arms with real IPs instead of an empty drop set while the first DNS pass runs.
@@ -218,7 +219,10 @@ pub async fn serve(socket_path: String, shutdown: watch::Receiver<bool>) {
     }
 
     tracing::info!("Talysman Linux service running; IPC at {socket_path}");
-    ipc::run_server(core, socket_path, shutdown).await;
+    ipc::run_server(core.clone(), socket_path, shutdown.clone()).await;
+    if *shutdown.borrow() {
+        core.lock().await.mark_stopped();
+    }
 }
 
 pub fn run_blocking(socket_path: String, shutdown: watch::Receiver<bool>) {

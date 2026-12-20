@@ -88,6 +88,10 @@ impl From<EngineError> for RpcError {
 }
 
 pub struct Core {
+    instance_id: String,
+    started: Instant,
+    pub previous_unclean: Option<bool>,
+    end_reason: &'static str,
     pub state: PersistentState,
     pub engine: Engine,
     pub store: SecureStore,
@@ -114,7 +118,30 @@ pub struct Core {
     pub test_present_key: Option<String>,
 }
 
+// A missing clean stop is evidence of interruption, not proof of a crash.
 impl Core {
+    pub fn mark_started(&mut self) {
+        use std::io::Write;
+        let path = crate::paths::state_file().with_file_name("daemon.running");
+        self.previous_unclean = path.try_exists().ok();
+        if self.previous_unclean == Some(true) {
+            let _ = std::fs::remove_file(&path);
+        }
+        let result = std::fs::File::create_new(path).and_then(|mut f| {
+            writeln!(f, "{} {} {:?}", self.instance_id, SERVICE_VERSION, std::time::SystemTime::now())
+        });
+        if let Err(e) = result {
+            tracing::warn!("could not record daemon start: {e}");
+        }
+    }
+
+    pub fn mark_stopped(&self) {
+        let path = crate::paths::state_file().with_file_name("daemon.running");
+        if std::fs::read_to_string(&path).is_ok_and(|v| v.starts_with(&self.instance_id)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     pub fn new(mut state: PersistentState, store: SecureStore, shared: Arc<EnforceShared>) -> Self {
         let (events, _) = broadcast::channel(64);
         let engine = Engine::new(state.engine_state());
@@ -127,6 +154,10 @@ impl Core {
             BlockedSites::default()
         };
         Core {
+            instance_id: format!("{:016x}", rand::random::<u64>()),
+            started: Instant::now(),
+            previous_unclean: None,
+            end_reason: "completed",
             state,
             engine,
             store,
@@ -369,7 +400,11 @@ impl Core {
             #[cfg(not(test))]
             crate::enforce::apply_network(active);
             self.record_transition(if active { TransitionKind::FocusOn } else { TransitionKind::FocusOff }, source);
-            self.emit("focusChanged", json!({ "active": active, "source": source }));
+            let mut payload = json!({ "active": active, "source": source });
+            if !active {
+                payload["endedBy"] = json!(self.end_reason);
+            }
+            self.emit("focusChanged", payload);
             tracing::info!("enforcement {} ({:?})", if active { "on" } else { "off" }, source);
         }
         self.refresh_confirm();
@@ -414,8 +449,17 @@ impl Core {
             },
             _ => Auth::None,
         };
+        let reason = if matches!(cmd, Command::EmergencyUnlock) {
+            "recovery"
+        } else if matches!(auth, Auth::KeyVerified { .. }) {
+            "key"
+        } else {
+            "completed"
+        };
         let applied = self.engine.apply(cmd, auth, &ctx)?;
+        self.end_reason = reason;
         self.handle_tick(&applied.tick);
+        self.end_reason = "completed";
         self.persist_state();
         Ok(applied)
     }
@@ -926,7 +970,11 @@ impl Core {
         match method {
             "getState" => Ok(serde_json::to_value(self.snapshot()).unwrap()),
             "ping" => {
-                Ok(json!({ "version": SERVICE_VERSION, "protocolVersion": PROTOCOL_VERSION }))
+                Ok(json!({
+                    "version": SERVICE_VERSION, "protocolVersion": PROTOCOL_VERSION,
+                    "instanceId": self.instance_id, "uptimeS": self.started.elapsed().as_secs(),
+                    "previousUnclean": self.previous_unclean
+                }))
             }
             "getKeyPresence" => {
                 Ok(json!({ "present": self.key_present, "keyId": self.present_key_id }))
@@ -1457,6 +1505,14 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn ping_identifies_the_running_daemon() {
+        let (mut core, _) = core_with(blocks(&[]), false);
+        let ping = core.dispatch("ping", &Value::Null).unwrap_or_else(|_| panic!());
+        assert_eq!(ping["instanceId"], core.instance_id);
+        assert!(ping["uptimeS"].is_number());
+    }
+
+    #[test]
     fn stats_carry_the_focus_log_and_journal() {
         let (mut core, _rx) = core_with(blocks(&["reddit.com"]), true);
         let stats = core.dispatch("getStats", &Value::Null).unwrap_or_else(|_| panic!());
@@ -1474,7 +1530,10 @@ mod dispatch_tests {
         assert!(!core.shared.is_active());
         let mut saw_focus_changed = false;
         while let Ok(event) = rx.try_recv() {
-            saw_focus_changed |= event["event"] == "focusChanged" && event["payload"]["active"] == false;
+            if event["event"] == "focusChanged" && event["payload"]["active"] == false {
+                assert_eq!(event["payload"]["endedBy"], "key");
+                saw_focus_changed = true;
+            }
         }
         assert!(saw_focus_changed);
         core.dispatch("enableFocus", &json!({})).unwrap_or_else(|_| panic!());
