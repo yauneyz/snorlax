@@ -176,7 +176,18 @@ describe("POST /api/analytics/usage", () => {
     );
   });
 
-  it("rejects counter overflow, too many rows, and dates outside the 40-day window", async () => {
+  it("acknowledges expired days from older clients and only stores current rows", async () => {
+    const stale = { local_date: "2020-01-01", tz_offset_minutes: 0, platform: "linux" };
+    for (const rows of [[stale], [stale, { ...stale, local_date: today }]]) {
+      const response = await usagePost(request("/api/analytics/usage", { device_id: deviceId, rows }));
+      expect(response.status).toBe(202);
+      expect(mocks.reportUsage).toHaveBeenLastCalledWith(expect.objectContaining({
+        rows: rows.slice(1).map(row => ({ ...row, device_id: deviceId })),
+      }));
+    }
+  });
+
+  it("rejects counter overflow, too many rows, and dates too far ahead", async () => {
     const overflow = await usagePost(
       request("/api/analytics/usage", {
         device_id: deviceId,
@@ -197,13 +208,13 @@ describe("POST /api/analytics/usage", () => {
     );
     expect(tooMany.status).toBe(400);
 
-    const old = await usagePost(
+    const future = await usagePost(
       request("/api/analytics/usage", {
         device_id: deviceId,
-        rows: [{ local_date: "2020-01-01", tz_offset_minutes: 0, platform: "linux" }],
+        rows: [{ local_date: "2099-01-01", tz_offset_minutes: 0, platform: "linux" }],
       }),
     );
-    expect(old.status).toBe(400);
+    expect(future.status).toBe(400);
   });
 });
 

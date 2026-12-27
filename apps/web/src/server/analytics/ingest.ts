@@ -153,11 +153,7 @@ export function parseTrackBody(
   };
 }
 
-function dateWithinDays(value: string, now: Date, days: number): boolean {
-  const date = new Date(`${value}T00:00:00.000Z`);
-  if (Number.isNaN(date.getTime())) return false;
-  return Math.abs(date.getTime() - now.getTime()) <= days * 24 * 60 * 60 * 1000;
-}
+const USAGE_WINDOW_MS = 40 * 86_400_000;
 
 export function parseUsageBody(
   value: unknown,
@@ -166,20 +162,22 @@ export function parseUsageBody(
   const parsed = usageBodySchema.safeParse(value);
   if (!parsed.success) return { ok: false, message: firstIssue(parsed.error) };
 
+  const rows: UsageRow[] = [];
   for (const [index, row] of parsed.data.rows.entries()) {
     if (row.device_id && row.device_id !== parsed.data.device_id) {
       return { ok: false, message: `rows.${index}.device_id must match device_id` };
     }
-    if (!dateWithinDays(row.local_date, now, 40)) {
+    const midnight = Date.parse(`${row.local_date}T00:00:00.000Z`);
+    // Older clients retry the entire batch on a 400. Acknowledge expired rows
+    // without storing them, even if there are no current days left.
+    if (midnight < now.getTime() - USAGE_WINDOW_MS) continue;
+    if (!Number.isFinite(midnight) || midnight > now.getTime() + USAGE_WINDOW_MS) {
       return { ok: false, message: `rows.${index}.local_date must be within 40 days of today` };
     }
+    rows.push({ ...row, device_id: parsed.data.device_id });
   }
 
-  return {
-    ok: true,
-    deviceId: parsed.data.device_id,
-    rows: parsed.data.rows.map((row) => ({ ...row, device_id: parsed.data.device_id })),
-  };
+  return { ok: true, deviceId: parsed.data.device_id, rows };
 }
 
 function bounded(value: string | null, max: number): string | undefined {

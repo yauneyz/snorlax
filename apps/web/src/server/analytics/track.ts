@@ -26,6 +26,7 @@ import {
   type AnalyticsPlatform,
   type AnalyticsSource,
 } from "@/lib/analytics/events";
+import { isTransientUpdateFailure } from "@/lib/analytics/incidents";
 import { sendInsightsPush, type InsightsPush } from "@/server/insights/push";
 
 /** Caps app_error pushes at one per device+event in this window during a crash loop. Every
@@ -330,6 +331,7 @@ export async function persistEvent(input: TrackInput): Promise<boolean> {
     }
 
     if (USER_FACING_ERROR_EVENTS.has(input.event) &&
+        !isTransientUpdateFailure(input.event, input.props) &&
         !["notification_fallback", "service_install_cancelled"].includes(input.event) &&
         !(input.event === "service_disconnected" && input.props?.incident_id) &&
         !(input.event === "service_install_failed" && input.props?.reason === "user_cancelled")) {

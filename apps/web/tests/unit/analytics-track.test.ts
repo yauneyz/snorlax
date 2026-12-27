@@ -169,6 +169,15 @@ describe("deriveIdempotencyKey", () => {
 });
 
 describe("track", () => {
+  it("keeps transient update failures in analytics without pushing an alert", async () => {
+    const props = { phase: "check", message: "net::ERR_NETWORK_CHANGED", from_version: "0.15.1" };
+    await track({ event: "update_failed", source: "desktop", props });
+    expect(mocks.insert).toHaveBeenCalledOnce();
+    expect(mocks.sendInsightsPush).not.toHaveBeenCalled();
+    await track({ event: "update_failed", source: "desktop", props: { ...props, message: "Invalid manifest" } });
+    expect(mocks.sendInsightsPush).toHaveBeenCalledOnce();
+  });
+
   it("links identities then inserts the event", async () => {
     await track({ event: "page_viewed", source: "web", anonId: "a1", props: { path: "/" } });
 

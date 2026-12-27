@@ -59,6 +59,14 @@ function diagnostics(row: Signal) {
     .join(" · ");
 }
 
+export function isTransientUpdateFailure(event: string, props: unknown): boolean {
+  if (event !== "update_failed" || !props || typeof props !== "object") return false;
+  const { phase, message } = props as Record<string, unknown>;
+  return (phase === "check" || phase === "download") &&
+    typeof message === "string" &&
+    /^net::ERR_(NETWORK_CHANGED|INTERNET_DISCONNECTED|CONNECTION_RESET|CONNECTION_TIMED_OUT|TIMED_OUT)\b/.test(message);
+}
+
 export function incident(row: Signal, successes: Signal[], errors: Signal[]) {
   const p = fields(row);
   const message = typeof p.message === "string" ? p.message : "";
@@ -107,19 +115,22 @@ export function incident(row: Signal, successes: Signal[], errors: Signal[]) {
   });
   const recovery = success ? fields(success) : {};
   const quick = typeof recovery.downtime_ms === "number" && recovery.downtime_ms <= 5000;
-  const issue = disconnected
-    ? "Service connection lost"
-    : cancelled
-      ? "Administrator approval cancelled"
-      : upgrade
-        ? "Service installation failed"
-        : rejected
-          ? "Focus session rejected"
-          : fallback
-            ? "Notification fallback"
-            : typeof p.code === "string"
-              ? p.code
-              : `${tag} · ${message.replace(/[0-9a-f]{8,}|\d+/gi, "#").slice(0, 100)}`;
+  const network = isTransientUpdateFailure(row.event, p);
+  const issue = network
+    ? "Update interrupted by network"
+    : disconnected
+      ? "Service connection lost"
+      : cancelled
+        ? "Administrator approval cancelled"
+        : upgrade
+          ? "Service installation failed"
+          : rejected
+            ? "Focus session rejected"
+            : fallback
+              ? "Notification fallback"
+              : typeof p.code === "string"
+                ? p.code
+                : `${tag} · ${message.replace(/[0-9a-f]{8,}|\d+/gi, "#").slice(0, 100)}`;
   const escalated =
     disconnected &&
     !!id &&
@@ -133,7 +144,7 @@ export function incident(row: Signal, successes: Signal[], errors: Signal[]) {
         ? "info"
         : disconnected && quick && p.lifecycle_state === "upgrade"
           ? "info"
-          : fallback || (disconnected && !escalated)
+          : network || fallback || (disconnected && !escalated)
             ? "warning"
             : "error";
   const crumbs = Array.isArray(p.breadcrumbs)

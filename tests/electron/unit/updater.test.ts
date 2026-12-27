@@ -10,6 +10,7 @@ const { updater, showMessageBox, verifySignature } = await vi.hoisted(async () =
   return {
     // verifyUpdateCodeSignature is the NsisUpdater hook initUpdater wraps with a retry.
     updater: Object.assign(new EventEmitter(), {
+      logger: undefined as { error(message: string): void } | undefined,
       checkForUpdates: vi.fn(),
       verifyUpdateCodeSignature: verifySignature as (names: string[], path: string) => Promise<string | null>,
     }),
@@ -32,6 +33,8 @@ vi.mock('../../../apps/desktop/src/main/logging.js', () => ({
 vi.mock('../../../apps/desktop/src/main/analytics.js', () => ({ track: vi.fn() }));
 
 beforeEach(() => {
+  updater.removeAllListeners();
+  vi.mocked(logger.error).mockClear();
   vi.mocked(track).mockClear();
   vi.mocked(logger.errorLocal).mockClear();
 });
@@ -115,6 +118,28 @@ it('never retries a signature that was checked and found wrong', async () => {
     try {
       await expect(updater.verifyUpdateCodeSignature(['Talysman'], 'setup.exe')).resolves.toBe('publisher mismatch');
       expect(verifySignature).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+});
+
+it('reports a network change once across the updater logger, error event and rejected check', async () => {
+  await withWindows(async () => {
+    const stop = initUpdater();
+    try {
+      const error = new Error('net::ERR_NETWORK_CHANGED');
+      updater.checkForUpdates.mockImplementationOnce(async () => {
+        updater.logger!.error(`Error: ${error.stack}`);
+        updater.emit('error', error);
+        throw error;
+      });
+      await expect(checkForAppUpdates()).resolves.toEqual({ status: 'error', message: error.message });
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(track).toHaveBeenCalledWith('update_failed', expect.objectContaining({ phase: 'check', message: error.message }));
+      updater.logger!.error('missing updater configuration');
+      expect(logger.error).toHaveBeenCalledWith('missing updater configuration');
     } finally {
       stop();
     }

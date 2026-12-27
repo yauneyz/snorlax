@@ -39,3 +39,9 @@ it("links the legacy -128 bootstrap report only to a nearby cancellation", () =>
   expect(incident(boot, [], [install]).incidentId).toBe(incident(install, [], []).incidentId);
   expect(incident(boot, [], [{ ...install, device_id: "two" }]).severity).toBe("error");
 });
+
+it("classifies interrupted update checks separately from verification failures", () => {
+  const update = { ...drop, event: "update_failed", props: { phase: "check", message: "net::ERR_NETWORK_CHANGED" } };
+  expect(incident(update, [], [])).toMatchObject({ severity: "warning", issue: "Update interrupted by network" });
+  expect(incident({ ...update, props: { ...update.props, phase: "verify" } }, [], []).severity).toBe("error");
+});

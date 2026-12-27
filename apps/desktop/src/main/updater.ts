@@ -79,7 +79,15 @@ export function initUpdater(): () => void {
   }
 
   const autoUpdater = updaterInstance();
-  autoUpdater.logger = logger;
+  // AppUpdater's built-in error listener logs this same event before our
+  // update_failed handler runs. Keep its log local and forward standalone diagnostics.
+  autoUpdater.logger = {
+    ...logger,
+    error: (message, ...args) => {
+      if (typeof message === 'string' && message.startsWith('Error: ')) logger.errorLocal(message, ...args);
+      else logger.error(message, ...args);
+    },
+  };
   // Download in the background as soon as a check finds an update, so the startup check ends in
   // the "Restart and update" prompt below. With this off, only a manual "Check for updates"
   // ever downloaded anything, and installs sat on old versions indefinitely (a Windows 0.8.0

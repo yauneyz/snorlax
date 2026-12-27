@@ -460,7 +460,7 @@ async function flushUsageObserved(deviceId: string): Promise<void> {
 
   const today = localDateString(new Date());
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
-  const rows = days.slice(0, 40).map((local_date) => ({
+  const rows = days.map((local_date) => ({
     local_date,
     tz_offset_minutes: tzOffsetMinutes,
     platform: analyticsPlatform(),
@@ -543,8 +543,26 @@ async function flushUsageExact(service: ServiceConnection, deviceId: string): Pr
   });
 }
 
-async function postUsageRows(deviceId: string, rows: readonly unknown[]): Promise<boolean> {
-  if (rows.length === 0) return true;
+// Match parseUsageBody's UTC midnight comparison and request limit. An empty
+// batch is success so expired days cannot pin the service cursor indefinitely.
+export function usageBatches<T extends { local_date: string }>(rows: readonly T[], now: number): T[][] {
+  const valid = rows.filter(({ local_date }) => {
+    const midnight = Date.parse(`${local_date}T00:00:00.000Z`);
+    return Math.abs(midnight - now) <= 40 * 86_400_000;
+  });
+  const batches: T[][] = [];
+  for (let i = 0; i < valid.length; i += 40) batches.push(valid.slice(i, i + 40));
+  return batches;
+}
+
+async function postUsageRows(deviceId: string, rows: readonly { local_date: string }[]): Promise<boolean> {
+  for (const batch of usageBatches(rows, Date.now())) {
+    if (!(await postUsageBatch(deviceId, batch))) return false;
+  }
+  return true;
+}
+
+async function postUsageBatch(deviceId: string, rows: readonly unknown[]): Promise<boolean> {
   try {
     // The bearer token is what links this device to an account: /api/analytics/usage
     // derives user_id from it and never trusts one in the body. Without it every tier-2 row
