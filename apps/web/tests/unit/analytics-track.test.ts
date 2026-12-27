@@ -169,8 +169,8 @@ describe("deriveIdempotencyKey", () => {
 });
 
 describe("track", () => {
-  it("keeps transient update failures in analytics without pushing an alert", async () => {
-    const props = { phase: "check", message: "net::ERR_NETWORK_CHANGED", from_version: "0.15.1" };
+  it.each(["net::ERR_NETWORK_CHANGED", "net::ERR_NAME_NOT_RESOLVED"])("records %s without pushing an update alert", async (message) => {
+    const props = { phase: "check", message, from_version: "0.15.1" };
     await track({ event: "update_failed", source: "desktop", props });
     expect(mocks.insert).toHaveBeenCalledOnce();
     expect(mocks.sendInsightsPush).not.toHaveBeenCalled();

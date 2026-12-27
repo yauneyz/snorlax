@@ -152,13 +152,19 @@ async function loadTelemetry(): Promise<TelemetryState> {
   return telemetryCache;
 }
 
+function logStateWriteFailure(message: string, error: unknown): void {
+  // A full disk also prevents persisting the error report itself.
+  if ((error as NodeJS.ErrnoException | null)?.code === 'ENOSPC') logger.errorLocal(message, error);
+  else logger.error(message, error);
+}
+
 async function saveTelemetry(state: TelemetryState): Promise<void> {
   telemetryCache = state;
   try {
     const { drainUsageSupported: _sessionOnly, ...persisted } = state;
     await writeFile(await pathFor(TELEMETRY_FILE), JSON.stringify(persisted), { mode: 0o600 });
   } catch (error) {
-    logger.error('[analytics] could not persist telemetry state', error);
+    logStateWriteFailure('[analytics] could not persist telemetry state', error);
   }
 }
 
@@ -197,7 +203,8 @@ async function saveQueue(lines: string[]): Promise<void> {
   try {
     await writeFile(await pathFor(QUEUE_FILE), lines.length ? lines.join('\n') + '\n' : '', { mode: 0o600 });
   } catch (error) {
-    logger.error('[analytics] could not persist analytics queue', error);
+    // Remote reporting would enqueue another event and repeat the failing write.
+    logger.errorLocal('[analytics] could not persist analytics queue', error);
   }
 }
 
@@ -372,7 +379,7 @@ async function saveUsage(data: Record<string, UsageDay>): Promise<void> {
   try {
     await writeFile(await pathFor(USAGE_FILE), JSON.stringify(data), { mode: 0o600 });
   } catch (error) {
-    logger.error('[analytics] could not persist usage accumulator', error);
+    logStateWriteFailure('[analytics] could not persist usage accumulator', error);
   }
 }
 

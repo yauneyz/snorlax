@@ -64,7 +64,7 @@ export function isTransientUpdateFailure(event: string, props: unknown): boolean
   const { phase, message } = props as Record<string, unknown>;
   return (phase === "check" || phase === "download") &&
     typeof message === "string" &&
-    /^net::ERR_(NETWORK_CHANGED|INTERNET_DISCONNECTED|CONNECTION_RESET|CONNECTION_TIMED_OUT|TIMED_OUT)\b/.test(message);
+    /^net::ERR_(NETWORK_CHANGED|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|CONNECTION_RESET|CONNECTION_TIMED_OUT|TIMED_OUT)\b/.test(message);
 }
 
 export function incident(row: Signal, successes: Signal[], errors: Signal[]) {

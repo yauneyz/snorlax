@@ -118,3 +118,18 @@ it('keeps only bounded event names and build context in the diagnostic history',
   expect(JSON.stringify(event)).not.toContain('private schedule');
   expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(8192);
 });
+
+it('keeps disk-full failures local and persists buffered events when writes resume', async () => {
+  const analytics = await freshModule();
+  const { writeFile } = await import('node:fs/promises');
+  const { logger } = await import('../../../apps/desktop/src/main/logging.js');
+  vi.clearAllMocks();
+  const full = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  vi.mocked(writeFile).mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+  analytics.track('main_process_error', { message: 'first' });
+  await analytics.trackAppVersionChange();
+  expect(logger.errorLocal).toHaveBeenCalledTimes(2);
+  expect(logger.error).not.toHaveBeenCalled();
+  analytics.track('main_process_error', { message: 'second' });
+  expect((await queuedEvents(analytics)).map(e => e.props.message)).toEqual(['first', 'second']);
+});
