@@ -44,6 +44,7 @@ export const ANALYTICS_EVENT_NAMES = [
   "app_uninstalled",
   "bootstrap_failed",
   "window_load_failed",
+  "window_recovered",
   "main_process_error",
   "renderer_error",
   "service_disconnected",
@@ -147,6 +148,7 @@ export const ANALYTICS_EVENT_PROPS = {
     message: z.string().max(2000),
     stack: z.string().max(4000).optional(),
   }),
+  window_recovered: z.object({ incident_id: z.string().uuid(), downtime_ms: z.number().int().min(0) }),
   window_load_failed: z.object({
     message: z.string().max(2000),
     stack: z.string().max(4000).optional(),

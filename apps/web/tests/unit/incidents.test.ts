@@ -40,9 +40,17 @@ it("links the legacy -128 bootstrap report only to a nearby cancellation", () =>
   expect(incident(boot, [], [{ ...install, device_id: "two" }]).severity).toBe("error");
 });
 
-it.each(["net::ERR_NETWORK_CHANGED", "net::ERR_NAME_NOT_RESOLVED"])("treats %s as transient during checks and downloads only", (message) => {
+it.each(["net::ERR_NETWORK_IO_SUSPENDED", "net::ERR_EMPTY_RESPONSE", "net::ERR_NETWORK_CHANGED", "net::ERR_NAME_NOT_RESOLVED"])("treats %s as transient during checks and downloads only", (message) => {
   const update = { ...drop, event: "update_failed", props: { phase: "check", message } };
   expect(incident(update, [], [])).toMatchObject({ severity: "warning", issue: "Update interrupted by network" });
   expect(incident({ ...update, props: { ...update.props, phase: "download" } }, [], []).severity).toBe("warning");
   expect(incident({ ...update, props: { ...update.props, phase: "verify" } }, [], []).severity).toBe("error");
+});
+
+it("matches a renderer reload only to its own crash", () => {
+  const crash = { ...drop, event: "window_load_failed", props: { incident_id: "abc", exit_code: -2147483645 } };
+  const loaded = { ...reconnect, event: "window_recovered" };
+  expect(incident(crash, [loaded], []).recovery).toContain("window_recovered");
+  expect(incident(crash, [loaded], []).diagnostics).toContain("exit_code=-2147483645");
+  expect(incident(crash, [{ ...loaded, props: { incident_id: "xyz" } }], []).recovery).toBeNull();
 });

@@ -32,6 +32,7 @@ const RPC_TIMEOUT_MS = 15_000;
 const CONNECT_STUCK_MS = 15_000;
 
 interface Pending {
+  method: Method;
   resolve: (value: unknown) => void;
   reject: (err: ServiceError) => void;
   timeout: NodeJS.Timeout;
@@ -103,6 +104,7 @@ export class PipeServiceConnection implements ServiceConnection {
     const socket = net.connect({ path: this.pipePath });
     this.socket = socket;
     let buffer = '';
+    let socketCode: string | undefined;
     let disconnectReason: string | undefined;
 
     socket.setEncoding('utf8');
@@ -128,6 +130,7 @@ export class PipeServiceConnection implements ServiceConnection {
           this.listeners.get('stateChanged')?.forEach((cb) => cb({ state }));
         })
         .catch((e: Error) => {
+          if ((e as ServiceError).code === 'DISCONNECTED') return;
           logger.error('[service] state reconciliation failed', e);
         })
         .finally(() => {
@@ -157,6 +160,7 @@ export class PipeServiceConnection implements ServiceConnection {
     socket.on('error', (e) => {
       if (this.socket !== socket) return;
       logger.warn(`[service] socket error: ${(e).message}`);
+      socketCode = (e as NodeJS.ErrnoException).code;
       disconnectReason = e.message;
     });
 
@@ -179,6 +183,9 @@ export class PipeServiceConnection implements ServiceConnection {
         }, 30_000);
         this.outageTimer.unref();
         track('service_disconnected', {
+          socket_code: socketCode ?? 'EOF',
+          pending_rpc_count: this.pending.size,
+          pending_methods: [...new Set([...this.pending.values()].map((p) => p.method))].slice(0, 6).join(','),
           incident_id, focus_active: this.focusActive, daemon_version: this.lastPing?.version,
           daemon_instance_id: this.lastPing?.instanceId, protocol_version: this.lastPing?.protocolVersion,
           previous_unclean: this.lastPing?.previousUnclean,
@@ -236,6 +243,7 @@ export class PipeServiceConnection implements ServiceConnection {
         reject(makeError('TIMEOUT', `Service request ${method} timed out.`));
       }, RPC_TIMEOUT_MS);
       this.pending.set(id, {
+        method,
         resolve: (value) => {
           if (method === 'ping' && value) this.onPing(value as Result<'ping'>);
           resolve(value as Result<M>);
@@ -309,7 +317,7 @@ function managerStatus(): Promise<string> {
     process.platform === 'darwin' ? ['launchctl', 'print', 'system/app.talysman.svc'] :
       ['systemctl', 'is-active', 'talysman.service'];
   return new Promise((resolve) => {
-    execFile(command!, args, { timeout: 2500 }, (_, stdout) => {
+    execFile(command, args, { timeout: 2500 }, (_, stdout) => {
       resolve(stdout.match(/\b(running|stopped|inactive|failed|active|activating|paused|waiting)\b/i)?.[1]?.toLowerCase() ?? 'unknown');
     });
   });

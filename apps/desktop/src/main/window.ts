@@ -5,6 +5,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { app, BrowserWindow, shell } from 'electron';
 import {
@@ -18,6 +19,7 @@ import { logger } from './logging.js';
 import { flushEvents, recordAppOpen, track } from './analytics.js';
 import { completeOAuth, reportAuthFlowError } from './auth/supabase.js';
 import { applyPlanLimitsNow, broadcastAppEvent, watchForPurchase } from './ipc/handlers.js';
+import { RendererRecovery } from './rendererRecovery.js';
 import { parseDeepLink } from './deepLink.js';
 
 let mainWindow: BrowserWindow | null = null;
@@ -38,10 +40,6 @@ let appQuitting = false;
 app.on('before-quit', () => {
   appQuitting = true;
 });
-
-/** A single renderer death has been observed to fire this twice in the same millisecond. */
-let lastRenderGone: { key: string; at: number } | undefined;
-const RENDER_GONE_DEDUPE_MS = 2_000;
 
 export function allowWindows(): void {
   windowsAllowed = true;
@@ -81,6 +79,23 @@ export function createWindow(): BrowserWindow {
 
   win.on('ready-to-show', () => win.show());
 
+  const recovery = new RendererRecovery();
+  const devUrl = process.env['ELECTRON_RENDERER_URL'];
+  function loadRenderer() {
+    const load = config.isDev && devUrl
+      ? win.loadURL(devUrl)
+      : win.loadFile(join(__dirname, '../renderer/index.html'));
+    // did-fail-load and render-process-gone report failures.
+    void load.catch((error) => logger.errorLocal('[window] load failed', error));
+  }
+  win.webContents.on('did-finish-load', () => {
+    const result = recovery.finished();
+    if (result) {
+      track('window_recovered', result);
+      void flushEvents();
+    }
+  });
+
   // "UI fails to open" case a bootstrap try/catch can't see: the window is created fine but
   // the page inside it never loads, or the renderer dies after loading.
   win.webContents.on('did-fail-load', (_e, errorCode, errorDescription) => {
@@ -89,37 +104,34 @@ export function createWindow(): BrowserWindow {
     void flushEvents();
   });
   win.webContents.on('render-process-gone', (_e, details) => {
-    // 'clean-exit' is a normal renderer exit (e.g. during app quit), not a failure.
-    if (details.reason === 'clean-exit') return;
-    const key = `${details.reason}:${details.exitCode}`;
-    const now = Date.now();
-    if (lastRenderGone && lastRenderGone.key === key && now - lastRenderGone.at < RENDER_GONE_DEDUPE_MS) return;
-    lastRenderGone = { key, at: now };
+    const result = recovery.gone(details.reason, details.exitCode, appQuitting);
+    if (!result) return;
     logger.errorLocal(`[window] renderer gone: ${details.reason} (exit ${details.exitCode})`);
     track('window_load_failed', {
       message: `render-process-gone: ${details.reason}${appQuitting ? ' (while quitting)' : ''}`,
+      ...result,
+      window_visible: win.isVisible(),
+      free_memory_mb: Math.round(freemem() / (1024 * 1024)),
       reason: details.reason,
       exit_code: details.exitCode,
       during_quit: appQuitting,
       uptime_s: Math.round(process.uptime()),
     });
     void flushEvents();
+    if (result.reload) {
+      setImmediate(() => {
+        if (!appQuitting && !win.isDestroyed() && !win.webContents.isDestroyed()) loadRenderer();
+      });
+    }
   });
 
   // Open target=_blank / external links in the system browser, never in-app.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    void shell.openExternal(url).catch((error) => logger.error('[window] external link failed', error));
     return { action: 'deny' };
   });
 
-  // electron-vite serves the renderer from a dev URL in dev, and from a file in prod.
-  const devUrl = process.env['ELECTRON_RENDERER_URL'];
-  if (config.isDev && devUrl) {
-    void win.loadURL(devUrl);
-  } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'));
-  }
-
+  loadRenderer();
   mainWindow = win;
   win.on('closed', () => {
     mainWindow = null;

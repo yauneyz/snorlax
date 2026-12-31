@@ -35,7 +35,7 @@ import { registerIpcHandlers } from './ipc/handlers.js';
 import { waitForService, WINDOWS_STARTUP_MS } from './service/startup.js';
 import { PipeServiceConnection } from './service/client.js';
 import { MockServiceConnection } from './service/mockService.js';
-import type { ServiceConnection } from './service/connection.js';
+import { releaseSmartFiltering, type ServiceConnection } from './service/connection.js';
 import {
   ensureServiceCurrent,
   ensureServiceInstalled,
@@ -151,9 +151,7 @@ async function ensureProtocolCompatible(service: ServiceConnection, mock: MockSe
  */
 async function relinquishSmartFiltering(): Promise<void> {
   if (!smartFilteringOwnedByThisInstance || !connectedService) return;
-  const request = connectedService.request('setSmartFilteringEnabled', { enabled: false });
-  const timeout = new Promise<void>((resolve) => setTimeout(resolve, CONNECT_TIMEOUT_MS));
-  await Promise.race([request, timeout]).catch((e) => {
+  await releaseSmartFiltering(connectedService, CONNECT_TIMEOUT_MS).catch((e) => {
     logger.error('[main] failed to relinquish smart filtering on quit', e);
   });
 }

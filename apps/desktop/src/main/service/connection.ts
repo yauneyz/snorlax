@@ -33,3 +33,22 @@ export interface ServiceConnection {
   readonly connected: boolean;
   close(): void;
 }
+
+/** Give a restarting daemon one chance to take the handoff within the existing quit budget. */
+export async function releaseSmartFiltering(service: ServiceConnection, budgetMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), budgetMs);
+  });
+  try {
+    if (!service.connected && !(await Promise.race([service.connect().then(() => true), timeout]))) {
+      throw new Error('Service still disconnected during smart filtering handoff');
+    }
+    const disable = service.request('setSmartFilteringEnabled', { enabled: false });
+    if (!(await Promise.race([disable.then(() => true), timeout]))) {
+      throw new Error('Smart filtering handoff timed out');
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}

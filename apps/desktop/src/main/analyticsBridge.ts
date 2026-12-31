@@ -12,7 +12,7 @@
  */
 
 import { readFile, writeFile } from 'node:fs/promises';
-import { app, shell } from 'electron';
+import { app, clipboard, dialog, shell } from 'electron';
 import { config } from './config.js';
 import { loadDeviceIdentity, pathFor } from './deviceIdentity.js';
 import { logger } from './logging.js';
@@ -96,7 +96,20 @@ export async function openWelcomeOnce(): Promise<void> {
     const { identity } = await loadDeviceIdentity();
     if (Date.now() - Date.parse(identity.installedAt) > WELCOME_INSTALL_WINDOW_MS) return;
 
-    await shell.openExternal(await bridgedUrl(`${config.apiBaseUrl}/welcome`));
+    const welcome = `${config.apiBaseUrl}/welcome`;
+    try {
+      await shell.openExternal(await bridgedUrl(welcome));
+    } catch (error) {
+      logger.error('[welcome] browser launch failed', error);
+      const { response } = await dialog.showMessageBox({
+        type: 'info',
+        message: 'Couldn’t open your browser',
+        detail: `To continue setup, open ${welcome} in your browser.`,
+        buttons: ['Copy link', 'Dismiss'],
+        cancelId: 1,
+      });
+      if (response === 0) clipboard.writeText(welcome);
+    }
   } catch (error) {
     logger.error('[analytics] could not open the welcome page', error);
   }

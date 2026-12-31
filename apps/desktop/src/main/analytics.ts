@@ -88,6 +88,7 @@ export type DesktopAnalyticsEvent =
   | 'focus_session_completed'
   | 'bootstrap_failed'
   | 'window_load_failed'
+  | 'window_recovered'
   | 'main_process_error'
   | 'renderer_error'
   | 'service_disconnected'
@@ -218,7 +219,7 @@ export function track(
   occurredAt?: string,
 ): void {
   const at = occurredAt ?? new Date().toISOString();
-  if (event === 'service_install_started') lifecycle = String(props?.phase ?? 'setup');
+  if (event === 'service_install_started') lifecycle = typeof props?.phase === 'string' ? props.phase : 'setup';
   if (event === 'service_installed' || event === 'service_install_cancelled') lifecycle = 'startup';
   if (event === 'bootstrap_succeeded') lifecycle = 'running';
   const diagnostics = eventDiagnostics(event);
@@ -486,6 +487,7 @@ async function flushUsageObserved(deviceId: string): Promise<void> {
 
 async function flushUsageExact(service: ServiceConnection, deviceId: string): Promise<void> {
   const telemetry = await loadTelemetry();
+  if (!service.connected) return;
   const afterSeq = telemetry.lastUsageSeq ?? 0;
 
   let transitions: UsageTransition[];
@@ -499,6 +501,7 @@ async function flushUsageExact(service: ServiceConnection, deviceId: string): Pr
       await chain(async () => saveTelemetry({ ...(await loadTelemetry()), drainUsageSupported: false }));
       return flushUsageObserved(deviceId);
     }
+    if (isServiceError(error) && error.code === 'DISCONNECTED') return;
     logger.error('[analytics] drainUsage failed; will retry next cycle', error);
     return;
   }

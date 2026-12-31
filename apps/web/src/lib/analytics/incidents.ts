@@ -7,6 +7,7 @@ type Signal = {
 
 export const recoveryEvents = [
   "service_reconnected",
+  "window_recovered",
   "service_installed",
   "bootstrap_succeeded",
   "notification_fallback_result",
@@ -45,6 +46,15 @@ const allowed = [
   "first_at",
   "last_at",
   "lifecycle_state",
+  "exit_code",
+  "during_quit",
+  "reload",
+  "loaded_before_crash",
+  "window_visible",
+  "free_memory_mb",
+  "socket_code",
+  "pending_rpc_count",
+  "pending_methods",
 ];
 
 function diagnostics(row: Signal) {
@@ -64,7 +74,7 @@ export function isTransientUpdateFailure(event: string, props: unknown): boolean
   const { phase, message } = props as Record<string, unknown>;
   return (phase === "check" || phase === "download") &&
     typeof message === "string" &&
-    /^net::ERR_(NETWORK_CHANGED|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|CONNECTION_RESET|CONNECTION_TIMED_OUT|TIMED_OUT)\b/.test(message);
+    /^net::ERR_(NETWORK_CHANGED|NETWORK_IO_SUSPENDED|EMPTY_RESPONSE|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|CONNECTION_RESET|CONNECTION_TIMED_OUT|TIMED_OUT)\b/.test(message);
 }
 
 export function incident(row: Signal, successes: Signal[], errors: Signal[]) {
@@ -92,7 +102,7 @@ export function incident(row: Signal, successes: Signal[], errors: Signal[]) {
   const fallback = row.event === "notification_fallback";
   const rejected = tag === "analytics" && message.includes("focus_session_completed rejected");
   const upgrade = install || row.event === "service_install_failed" || cancelled;
-  const expected = disconnected
+  const expected = row.event === "window_load_failed" ? "window_recovered" : disconnected
     ? "service_reconnected"
     : fallback
       ? "notification_fallback_result"
@@ -108,7 +118,7 @@ export function incident(row: Signal, successes: Signal[], errors: Signal[]) {
   const success = successes.find((other) => {
     if (!related(other) || other.event !== expected || Date.parse(other.occurred_at) < time) return false;
     const next = fields(other);
-    if (fallback || disconnected) return !!id && next.incident_id === id;
+    if (fallback || disconnected || expected === "window_recovered") return !!id && next.incident_id === id;
     if (upgrade && cause.phase) return next.phase === cause.phase;
     if (expected === "app_updated" && p.to_version) return next.to_version === p.to_version;
     return true;
