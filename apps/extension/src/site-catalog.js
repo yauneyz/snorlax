@@ -365,7 +365,7 @@ export const SITE_CATALOG = {
         "feature": "content",
         "path": "^/(?:i/)?(?:[^/]+/)?status/([0-9]+)(?:/.*)?$",
         "judge": {
-          "contentSelector": "article[data-testid=\"tweet\"]"
+          "contentSelector": "article[data-testid=\"tweet\"], [data-app-frame] main [role=\"article\"]"
         }
       },
       {
@@ -408,7 +408,7 @@ export const SITE_CATALOG = {
     "elements": [
       {
         "feature": "feed",
-        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"]",
+        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"], [data-app-frame] main section[aria-labelledby]",
         "on": [
           "feed",
           "compose"
@@ -416,15 +416,15 @@ export const SITE_CATALOG = {
       },
       {
         "feature": "recommendations",
-        "selector": "[data-testid=\"sidebarColumn\"] :is(section, aside):not(:has(a[href^=\"/i/trending/\"])), [data-testid=\"trend\"]"
+        "selector": ":is([data-testid=\"sidebarColumn\"] :is(section, aside), [data-app-frame] main ~ aside section):not(:has(a[href^=\"/i/trending/\"])), [data-testid=\"trend\"]"
       },
       {
         "feature": "news",
-        "selector": "[data-testid=\"sidebarColumn\"] :is(section, aside):has(a[href^=\"/i/trending/\"])"
+        "selector": ":is([data-testid=\"sidebarColumn\"] :is(section, aside), [data-app-frame] main ~ aside section):has(a[href^=\"/i/trending/\"])"
       },
       {
         "feature": "news",
-        "selector": "[data-testid=\"primaryColumn\"]",
+        "selector": "[data-testid=\"primaryColumn\"], [data-app-frame] main",
         "on": [
           "news"
         ]
@@ -438,42 +438,42 @@ export const SITE_CATALOG = {
       },
       {
         "feature": "content",
-        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"]",
+        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"], [data-app-frame] main section[aria-labelledby]",
         "on": [
           "content"
         ]
       },
       {
         "feature": "search",
-        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"]",
+        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"], [data-app-frame] main section[aria-labelledby]",
         "on": [
           "search"
         ]
       },
       {
         "feature": "profiles",
-        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"]",
+        "selector": "[data-testid=\"primaryColumn\"] section[role=\"region\"], [data-app-frame] main section[aria-labelledby]",
         "on": [
           "profiles"
         ]
       },
       {
         "feature": "notifications",
-        "selector": "[data-testid=\"primaryColumn\"]",
+        "selector": "[data-testid=\"primaryColumn\"], [data-app-frame] main",
         "on": [
           "notifications"
         ]
       },
       {
         "feature": "messages",
-        "selector": "main[role=\"main\"]",
+        "selector": "main[role=\"main\"], [data-app-frame] main",
         "on": [
           "messages"
         ]
       },
       {
         "feature": "compose",
-        "selector": "[data-testid=\"SideNav_NewTweet_Button\"], [data-testid=\"tweetButtonInline\"]"
+        "selector": "[data-testid=\"SideNav_NewTweet_Button\"], [data-testid=\"tweetButtonInline\"], #sidebar-compose-post, [data-app-frame] main form:has([data-composer])"
       },
       {
         "feature": "compose",

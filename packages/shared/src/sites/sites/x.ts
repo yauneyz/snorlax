@@ -1,5 +1,12 @@
 import { defineSite } from '../types.js';
 
+// X serves two frontends. The older one marks its columns with `data-testid`. The newer one (late
+// 2026) drops those: `[data-app-frame]` wraps a `main` and a sibling `aside` sidebar, and a timeline
+// is a labelled `section` inside `main`. Each rule below covers both.
+const TIMELINE = '[data-testid="primaryColumn"] section[role="region"], [data-app-frame] main section[aria-labelledby]';
+const COLUMN = '[data-testid="primaryColumn"], [data-app-frame] main';
+const SIDEBAR_MODULE = ':is([data-testid="sidebarColumn"] :is(section, aside), [data-app-frame] main ~ aside section)';
+
 export default defineSite({
   id: 'x',
   label: 'X',
@@ -19,7 +26,7 @@ export default defineSite({
     { id: 'essentials', label: 'Sign-in & settings', default: 'allow', locked: true },
   ],
   routes: [
-    { feature: 'content', path: '^/(?:i/)?(?:[^/]+/)?status/([0-9]+)(?:/.*)?$', judge: { contentSelector: 'article[data-testid="tweet"]' } },
+    { feature: 'content', path: '^/(?:i/)?(?:[^/]+/)?status/([0-9]+)(?:/.*)?$', judge: { contentSelector: 'article[data-testid="tweet"], [data-app-frame] main [role="article"]' } },
     { feature: 'search', path: '^/search$', query: { q: '^[^&#]+$' } },
     { feature: 'messages', path: '^/(?:messages|i/chat)(?:/.*)?$' },
     { feature: 'notifications', path: '^/(?:i/)?notifications(?:/.*)?$' },
@@ -32,23 +39,22 @@ export default defineSite({
   ],
   fallbackFeature: 'feed',
   elements: [
-    // A timeline is a `section[role=region]` in the primary column; the composer, tab bar, and
-    // search box sit outside it.
-    { feature: 'feed', selector: '[data-testid="primaryColumn"] section[role="region"]', on: ['feed', 'compose'] },
+    // The composer, tab bar, and search box sit outside the timeline section.
+    { feature: 'feed', selector: TIMELINE, on: ['feed', 'compose'] },
     // The sidebar's search box isn't in a section/aside, so it stays. Today's News is the sidebar
     // module whose stories link to /i/trending/<id>; it belongs to `news`, not here.
-    { feature: 'recommendations', selector: '[data-testid="sidebarColumn"] :is(section, aside):not(:has(a[href^="/i/trending/"])), [data-testid="trend"]' },
-    { feature: 'news', selector: '[data-testid="sidebarColumn"] :is(section, aside):has(a[href^="/i/trending/"])' },
+    { feature: 'recommendations', selector: `${SIDEBAR_MODULE}:not(:has(a[href^="/i/trending/"])), [data-testid="trend"]` },
+    { feature: 'news', selector: `${SIDEBAR_MODULE}:has(a[href^="/i/trending/"])` },
     // The story page's summary sits above its timeline, so hide the whole column.
-    { feature: 'news', selector: '[data-testid="primaryColumn"]', on: ['news'] },
+    { feature: 'news', selector: COLUMN, on: ['news'] },
     // Suggested accounts, and the "Discover more" block (a heading cell and everything after it).
     { feature: 'recommendations', selector: '[data-testid="UserCell"], [data-testid="cellInnerDiv"]:has(h2), [data-testid="cellInnerDiv"]:has(h2) ~ [data-testid="cellInnerDiv"]', on: ['content'] },
-    { feature: 'content', selector: '[data-testid="primaryColumn"] section[role="region"]', on: ['content'] },
-    { feature: 'search', selector: '[data-testid="primaryColumn"] section[role="region"]', on: ['search'] },
-    { feature: 'profiles', selector: '[data-testid="primaryColumn"] section[role="region"]', on: ['profiles'] },
-    { feature: 'notifications', selector: '[data-testid="primaryColumn"]', on: ['notifications'] },
-    { feature: 'messages', selector: 'main[role="main"]', on: ['messages'] },
-    { feature: 'compose', selector: '[data-testid="SideNav_NewTweet_Button"], [data-testid="tweetButtonInline"]' },
+    { feature: 'content', selector: TIMELINE, on: ['content'] },
+    { feature: 'search', selector: TIMELINE, on: ['search'] },
+    { feature: 'profiles', selector: TIMELINE, on: ['profiles'] },
+    { feature: 'notifications', selector: COLUMN, on: ['notifications'] },
+    { feature: 'messages', selector: 'main[role="main"], [data-app-frame] main', on: ['messages'] },
+    { feature: 'compose', selector: '[data-testid="SideNav_NewTweet_Button"], [data-testid="tweetButtonInline"], #sidebar-compose-post, [data-app-frame] main form:has([data-composer])' },
     { feature: 'compose', selector: '[role="dialog"]', on: ['compose'] },
   ],
   examples: [
